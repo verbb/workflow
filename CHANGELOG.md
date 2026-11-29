@@ -6,6 +6,7 @@
 - Fixed a high-severity server-side template injection vulnerability.
 - Fixed a high-severity authorization bypass vulnerability for submissions.
 - Fixed a high-severity authorization bypass vulnerability for plugin settings.
+- Fixed a high-severity XSS vulnerability in the control panel.
 
 ## 2.0.19 - 2026-04-29
 
