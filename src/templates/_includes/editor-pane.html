@@ -2,6 +2,9 @@
 
 {% import '_includes/forms' as forms %}
 
+{# Sign the entry's edit URL rather than the request URL, with braces encoded so the redirect can't carry template tags #}
+{% set redirectUrl = context.entry.cpEditUrl | replace({ '{': '%7B', '}': '%7D' }) %}
+
 {% set pendingSubmissions = [] %}
 {% set nonPendingSubmissions = [] %}
 
@@ -86,7 +89,7 @@
         <input type="hidden" name="submissionId" value="{{ submission.id }}">
 
         <div class="workflow-submission-footer">
-            <a class="btn formsubmit" data-action="workflow/submissions/save-draft" data-param="workflow-action" data-value="revoke-submission" data-redirect="{{ craft.app.request.url | hash }}">{{ "Revoke submission" | t('workflow') }}</a>
+            <a class="btn formsubmit" data-action="workflow/submissions/save-draft" data-param="workflow-action" data-value="revoke-submission" data-redirect="{{ redirectUrl | hash }}">{{ "Revoke submission" | t('workflow') }}</a>
         </div>
     </div>
 {% endif %}

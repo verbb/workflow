@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed a high-severity server-side template injection vulnerability.
+
 ## 1.7.6 - 2022-10-25
 
 ### Fixed

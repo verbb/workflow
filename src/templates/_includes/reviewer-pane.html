@@ -2,6 +2,9 @@
 
 {% import '_includes/forms' as forms %}
 
+{# Sign the entry's edit URL rather than the request URL, with braces encoded so the redirect can't carry template tags #}
+{% set redirectUrl = context.entry.cpEditUrl | replace({ '{': '%7B', '}': '%7D' }) %}
+
 {% set pendingSubmissions = [] %}
 {% set nonPendingSubmissions = [] %}
 
@@ -57,10 +60,10 @@
 
                 <div class="workflow-submission-footer btngroup">
                     <div id="save-btn-container" class="submit">
-                        <a class="btn formsubmit submit" data-action="workflow/submissions/save-draft" data-param="workflow-action" data-value="approve-review" data-redirect="{{ craft.app.request.url | hash }}">{{ "Approve" | t('workflow') }}</a>
+                        <a class="btn formsubmit submit" data-action="workflow/submissions/save-draft" data-param="workflow-action" data-value="approve-review" data-redirect="{{ redirectUrl | hash }}">{{ "Approve" | t('workflow') }}</a>
                     </div>
 
-                    <a class="formsubmit btn" data-action="workflow/submissions/save-draft" data-param="workflow-action" data-value="reject-review" data-redirect="{{ craft.app.request.url | hash }}">{{ "Reject" | t('workflow') }}</a>
+                    <a class="formsubmit btn" data-action="workflow/submissions/save-draft" data-param="workflow-action" data-value="reject-review" data-redirect="{{ redirectUrl | hash }}">{{ "Reject" | t('workflow') }}</a>
                 </div>
             </div>
         </div>
