@@ -74,8 +74,17 @@ class SubmissionsController extends Controller
             return null;
         }
 
+        if (!$currentUser || !$submission->canSave($currentUser)) {
+            throw new ForbiddenHttpException('You are not allowed to save this submission.');
+        }
+
         // Skip if there's nothing to change
         if ($submission->status !== $status) {
+            // Only allow the statuses the status menu offers this user, so approving and rejecting stay with publishers, reviewers and admins
+            if (!is_string($status) || !array_key_exists($status, $submission->getUserStatuses($currentUser, $submission->getSite()))) {
+                throw new ForbiddenHttpException('You are not allowed to change this submission status.');
+            }
+
             // If trying to approve their own submission, fail unless allowed by settings, permission, or event
             if ($status === Review::STATUS_APPROVED && $submission->editorId === $currentUser->id) {
                 if (!Workflow::$plugin->getSubmissions()->canUserApproveOwnSubmission($currentUser, $submission)) {
@@ -116,10 +125,21 @@ class SubmissionsController extends Controller
 
         $request = Craft::$app->getRequest();
         $session = Craft::$app->getSession();
+        $currentUser = Craft::$app->getUser()->getIdentity();
 
-        $submissionId = $request->getParam('submissionId');
+        // Load the ID as a submission, so other element types can't be deleted through this action
+        $submissionId = (int)$request->getParam('submissionId');
+        $submission = Submission::find()->id($submissionId)->siteId('*')->status(null)->one();
 
-        if (!Craft::$app->getElements()->deleteElementById($submissionId)) {
+        if (!$submission) {
+            throw new NotFoundHttpException('Submission not found');
+        }
+
+        if (!$currentUser || !$submission->canDelete($currentUser)) {
+            throw new ForbiddenHttpException('You are not allowed to delete this submission.');
+        }
+
+        if (!Craft::$app->getElements()->deleteElement($submission)) {
             $session->setError(Craft::t('workflow', 'Unable to delete submission.'));
 
             return null;
