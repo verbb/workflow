@@ -40,15 +40,13 @@ class BaseController extends Controller
 
     public function actionSavePluginSettings(): ?Response
     {
+        $this->requireCpRequest();
         $this->requirePostRequest();
+        $this->requireAdmin();
 
-        $pluginHandle = Craft::$app->getRequest()->getRequiredBodyParam('pluginHandle');
+        // Only ever save Workflow's own settings, regardless of any posted plugin handle
         $settings = Craft::$app->getRequest()->getBodyParam('settings', []);
-        $plugin = Craft::$app->getPlugins()->getPlugin($pluginHandle);
-
-        if ($plugin === null) {
-            throw new NotFoundHttpException('Plugin not found');
-        }
+        $plugin = Workflow::$plugin;
 
         if (!Craft::$app->getPlugins()->savePluginSettings($plugin, $settings)) {
             Craft::$app->getSession()->setError(Craft::t('app', "Couldn't save plugin settings."));

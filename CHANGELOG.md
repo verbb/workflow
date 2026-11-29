@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed a high-severity authorization bypass vulnerability for plugin settings.
+
 ## 2.0.19 - 2026-04-29
 
 ### Added
