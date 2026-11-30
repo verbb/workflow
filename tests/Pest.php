@@ -147,3 +147,17 @@ function workflowSaveDraft(array $fixture, array $body, string $user = 'canonica
 {
     return workflowRequest(['target' => $fixture['target'], 'submissionId' => $fixture['submission']['id'] ?? null, 'siteId' => $fixture['target']['siteId'], 'context' => $fixture['context'] ?? [], 'route' => 'elements/save-draft', 'user' => $user, 'body' => $body + ['provisional' => $fixture['entry']['provisional'] ?? false], 'followResponse' => $followResponse]);
 }
+
+function workflowMcp(string $tool, array $arguments = [], string $user = 'publisher', array $fixture = [], array $input = []): array
+{
+    // Tools run as Craft's MCP controller would run them for a signed-in user, on a front-end request.
+    return workflowRequest(array_replace_recursive([
+        'context' => $fixture['context'] ?? [],
+        'cp' => false,
+        'user' => $user,
+        'siteId' => $fixture['target']['siteId'] ?? null,
+        'target' => $fixture['target'] ?? null,
+        'submissionId' => $fixture['submission']['id'] ?? null,
+        'mcp' => ['tool' => $tool, 'arguments' => $arguments],
+    ], $input));
+}

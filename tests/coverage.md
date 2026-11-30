@@ -31,6 +31,7 @@ The suite follows the same submissions across requests and checks persisted stat
 | Invalid content, missing notes, stale target, deleted draft, or persistence failure | Approval through editor, status, or native Craft actions | Failure preserves canonical content and pending history | `Feature/ApprovalGuardsTest.php`, `Feature/ContentVariantsTest.php`, `Feature/StatusTest.php` |
 | Browser already open when publisher is suspended | Publisher clicks approval | Craft rejects the session and the submission stays pending | `browser/workflow.spec.cjs` |
 | Submission history and queries | Compare/delete reviews, filter submissions, or query GraphQL | Permissions and scope filters hold; stage metadata is excluded from content comparisons | `Feature/ReviewHistoryTest.php`, `Feature/GraphqlTest.php`, `Services/SubmissionQueriesTest.php`, `Services/ReviewDataTest.php` |
+| Craft MCP server (5.12+) | Reviewer, publisher, editor, outsider, or limited publisher lists, reads, approves, or rejects through Workflow's tools; element tools and search for users without the Submissions permission | Same roles, stage rules, notes, stale-review guard, outcomes, and notifications as the control panel; element tools stay read-only; hidden submissions don't affect pagination | `Feature/McpTest.php` |
 
 ## Assertions and isolation
 
@@ -42,7 +43,7 @@ Four mutation checks verify that tests fail when required-note validation, draft
 
 ## Remaining boundaries
 
-The current compatibility baseline is Craft 5.11.4, PHP 8.3, MySQL 8, and Chromium. Other supported Craft/PHP versions, PostgreSQL, Firefox/WebKit, third-party fields, real mail delivery failures, arbitrary propagation groups/languages, deeply nested Matrix trees, and every possible workflow reconfiguration require additional fixtures or compatibility jobs.
+The current compatibility baseline is Craft 5.12.4, PHP 8.3, MySQL 8, and Chromium. Other supported Craft/PHP versions, PostgreSQL, Firefox/WebKit, third-party fields, real mail delivery failures, arbitrary propagation groups/languages, deeply nested Matrix trees, and every possible workflow reconfiguration require additional fixtures or compatibility jobs.
 
 Older reviews do not contain the group that approved them. Their compatibility fallback uses configured stage order; historical group/configuration changes made before that metadata existed cannot be reconstructed reliably. New reviews record the group UID.
 

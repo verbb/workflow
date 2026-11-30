@@ -2,6 +2,7 @@
 namespace verbb\workflow\elements\db;
 
 use verbb\workflow\elements\Submission;
+use verbb\workflow\helpers\McpBoundary;
 use verbb\workflow\models\Review;
 
 use craft\db\Query;
@@ -31,60 +32,74 @@ class SubmissionQuery extends ElementQuery
     public function ownerId($value): static
     {
         $this->ownerId = $value;
+
         return $this;
     }
 
     public function ownerSiteId($value): static
     {
         $this->ownerSiteId = $value;
+
         return $this;
     }
 
     public function isComplete($value): static
     {
         $this->isComplete = $value;
+
         return $this;
     }
 
     public function isPending($value): static
     {
         $this->isPending = $value;
+
         return $this;
     }
 
     public function ownerDraftId($value): static
     {
         $this->ownerDraftId = $value;
+
         return $this;
     }
 
     public function role($value): static
     {
         $this->role = $value;
+
         return $this;
     }
 
     public function editorId($value): static
     {
         $this->editorId = $value;
+
         return $this;
     }
 
     public function reviewerId($value): static
     {
         $this->reviewerId = $value;
+
         return $this;
     }
 
     public function publisherId($value): static
     {
         $this->publisherId = $value;
+
         return $this;
     }
 
     protected function beforePrepare(): bool
     {
         $this->joinElementTable('workflow_submissions');
+
+        // Users who can't view submissions match none through Craft's MCP tools, so pagination can't count them.
+        if (McpBoundary::restrictsSubmissionQueries()) {
+            $this->subQuery->andWhere('0 = 1');
+        }
 
         $this->query->select([
             'workflow_submissions.id',

@@ -132,6 +132,9 @@ try {
             (new verbb\workflow\migrations\m261008_000000_review_draft_identity())->safeUp();
         }
     }
+    if (isset($input['mcp'])) {
+        require __DIR__ . '/mcp.php';
+    }
     if (isset($input['route'])) {
         $body = $input['body'] ?? [];
         if ($input['route'] === 'workflow/elements/save-entry' || $input['route'] === 'entries/create') {

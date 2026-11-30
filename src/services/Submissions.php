@@ -43,6 +43,9 @@ class Submissions extends Component
     public ?Submission $submission = null;
     public ?int $expectedReviewId = null;
 
+    // Notes for reviews created without an entry form to read them from, such as decisions made through MCP.
+    public ?string $reviewNotes = null;
+
 
     // Public Methods
     // =========================================================================
@@ -426,7 +429,7 @@ class Submissions extends Component
         $review->elementSiteId = $entry->siteId;
         $review->draftId = $entry->draftId;
         $review->userId = $currentUser->id;
-        $review->setNotes((string)$request->getParam('workflowNotes'));
+        $review->setNotes($this->reviewNotes ?? (string)$request->getParam('workflowNotes'));
         $review->data = Workflow::$plugin->getContent()->getRevisionData($entry);
 
         return $review;

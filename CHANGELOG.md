@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Added support for Craft’s MCP server (Craft 5.12+), so AI clients can list the submissions waiting for the signed-in user, read a submission with its draft, changes and notes, and approve or reject it with the same permissions, review stages and notifications as the control panel. See the [MCP docs](https://verbb.io/craft-plugins/workflow/docs/v3/integrations/mcp).
+
 ## 3.1.0 - 2026-11-24
 
 ### Added

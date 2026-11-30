@@ -5,6 +5,8 @@ use verbb\workflow\base\PluginTrait;
 use verbb\workflow\elements\Submission;
 use verbb\workflow\gql\interfaces\SubmissionInterface;
 use verbb\workflow\gql\queries\SubmissionQuery;
+use verbb\workflow\integrations\SubmissionMcpAdapter;
+use verbb\workflow\integrations\SubmissionMcpTools;
 use verbb\workflow\models\Settings;
 use verbb\workflow\variables\WorkflowVariable;
 use verbb\workflow\widgets\Submissions as SubmissionsWidget;
@@ -31,11 +33,13 @@ use craft\events\RegisterUrlRulesEvent;
 use craft\events\RegisterUserPermissionsEvent;
 use craft\enums\CmsEdition;
 use craft\helpers\UrlHelper;
+use craft\mcp\elements\ElementAdapterRegistry;
 use craft\models\FieldLayout;
 use craft\services\Dashboard;
 use craft\services\Drafts;
 use craft\services\Elements;
 use craft\services\Gql;
+use craft\services\Mcp;
 use craft\services\SystemMessages;
 use craft\services\UserPermissions;
 use craft\web\UrlManager;
@@ -76,6 +80,7 @@ class Workflow extends Plugin
         $this->_registerElementTypes();
         $this->_registerElementPermissions();
         $this->_registerGraphQl();
+        $this->_registerMcpSupport();
 
         if (Craft::$app->getRequest()->getIsCpRequest()) {
             $this->_registerCpRoutes();
@@ -294,6 +299,22 @@ class Workflow extends Plugin
                     'workflow-approve-own-submissions' => ['label' => Craft::t('workflow', 'Approve own submissions')],
                 ],
             ];
+        });
+    }
+
+    private function _registerMcpSupport(): void
+    {
+        // Craft's MCP server arrived in 5.12, after Workflow's minimum Craft version.
+        if (!class_exists(ElementAdapterRegistry::class)) {
+            return;
+        }
+
+        Event::on(ElementAdapterRegistry::class, ElementAdapterRegistry::EVENT_REGISTER_ADAPTERS, function(RegisterComponentTypesEvent $event) {
+            $event->types[] = SubmissionMcpAdapter::class;
+        });
+
+        Event::on(Mcp::class, Mcp::EVENT_REGISTER_CAPABILITY_TYPES, function(RegisterComponentTypesEvent $event) {
+            $event->types[] = SubmissionMcpTools::class;
         });
     }
 

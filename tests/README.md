@@ -11,7 +11,7 @@ The command starts `workflow-craft5-tests`, installs a clean Craft application a
 
 Each run resets only the dedicated test database, project configuration, and storage under `.cache/verbb-tests/app`. Dependencies are cached. The runtime rejects external databases and parallel workers; run the suite serially. No private workspace tooling or sibling checkout is needed.
 
-The initial baseline is Craft 5.11.4, PHP 8.3, MySQL 8.0, and Pest 3. The test application's dependencies are locked in `tests/runtime/composer.lock`. Run `ddev test --update-lock` to deliberately update them, then review the lock diff and test results. The plugin's production Craft requirement is unchanged.
+The baseline is Craft 5.12.4, PHP 8.3, MySQL 8.0, and Pest 3. The test application's dependencies are locked in `tests/runtime/composer.lock`. Run `ddev test --update-lock` to deliberately update them, then review the lock diff and test results. The plugin's production Craft requirement is unchanged.
 
 ## Regression coverage
 
@@ -45,7 +45,7 @@ npm run test:browser
 
 `test:browser` prepares a clean test application first. To run against an application already created by `ddev test`, use `npm run test:browser:installed`. Run only one suite at a time: a clean installation resets the shared test fixtures. Browser tests use one worker and fresh browser contexts; traces and screenshots are retained on failure under `output/playwright`.
 
-The tested baseline is MySQL 8, PHP 8.3, Craft 5.11.4, and Chromium. PostgreSQL, other Craft/PHP versions, Firefox/WebKit, third-party field plugins, and real mail transports are not covered by this suite. Add these as deliberate compatibility jobs or dedicated fixtures when relevant; passing this baseline does not establish compatibility across that wider matrix.
+The tested baseline is MySQL 8, PHP 8.3, Craft 5.12.4, and Chromium. PostgreSQL, other Craft/PHP versions, Firefox/WebKit, third-party field plugins, and real mail transports are not covered by this suite. Add these as deliberate compatibility jobs or dedicated fixtures when relevant; passing this baseline does not establish compatibility across that wider matrix.
 
 ## Mutation checks
 
