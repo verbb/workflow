@@ -8,7 +8,7 @@ This integration requires Craft 5.12 or later. Workflow still works on earlier s
 
 Follow [Craft’s MCP setup instructions](https://craftcms.com/docs/5.x/system/mcp) to connect a client through the authenticated HTTP server or the local `mcp/serve` command. Workflow registers its tools automatically, and there’s no separate Workflow server to install or enable. These tools aren’t exposed through Craft’s public MCP server.
 
-The client acts as the signed-in user, with the same Workflow role they have in the control panel. Their editor, reviewer and publisher groups, Workflow’s permissions and Craft’s entry permissions all apply, as described in [Permissions](docs:feature-tour/permissions). A connection authorised for read-only access can list and read submissions. Approving and rejecting also need write access, and are only available over HTTP, so the `mcp/serve` command can read submissions but not decide on them.
+The client acts as the signed-in user, with the same Workflow role they have in the control panel. Their editor, reviewer and publisher groups, Workflow’s permissions and Craft’s entry permissions all apply, as described in [Permissions](docs:feature-tour/permissions). A connection authorised for read-only access can list and read submissions. Approving and rejecting also need write access, and are only available over HTTP, so the `mcp/serve` command can read submissions but not decide on them. Because `mcp/serve` runs with server access, Craft’s own draft tools used through it, such as `drafts_apply` or `elements_update` on a submitted draft, bypass Workflow’s approval steps, so connect over HTTP wherever Workflow’s review rules need to apply.
 
 ## Reviewing Submissions
 
