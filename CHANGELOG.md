@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed “Lock Draft Submissions” not locking a submitted draft for entries that only exist on a secondary site. ([#823](https://github.com/verbb/workflow/issues/823))
+
 ## 3.2.0 - 2026-12-02
 
 ### Added

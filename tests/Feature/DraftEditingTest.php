@@ -43,3 +43,17 @@ it('locks only the submitted draft form and leaves the live entry editable', fun
     expect($result['exception'] ?? null)->toBeNull();
     expect($result['formStatic'])->toBe(['canonical' => false, 'entry' => $draftStatic]);
 })->with([['editor', true], ['publisher', false], ['admin', false]]);
+
+it('locks a pending draft that only exists on a secondary site while the primary site is current', function() {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft', 1, context: ['propagation' => 'none', 'enabledSections' => '*']);
+    expect($fixture['localizations'])->toHaveCount(1);
+
+    $edit = workflowRequest(['route' => 'elements/save-draft', 'target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'currentSiteId' => $f['sites'][0], 'user' => 'editor', 'context' => $fixture['context'], 'body' => ['fields' => ['summary' => 'Edited while pending']]]);
+    workflowAssertDenied($edit);
+    expect($edit['entry']['summary'])->toBe('Revised summary');
+
+    $forms = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'currentSiteId' => $f['sites'][0], 'user' => 'editor', 'context' => $fixture['context'], 'inspectForms' => true]);
+    expect($forms['exception'] ?? null)->toBeNull();
+    expect($forms['formStatic'])->toBe(['canonical' => false, 'entry' => true]);
+});
