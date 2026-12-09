@@ -47,5 +47,8 @@
     },
     "scripts": {
         "test": "ddev test"
+    },
+    "config": {
+        "sort-packages": true
     }
 }
