@@ -49,11 +49,19 @@ it('locks a pending draft that only exists on a secondary site while the primary
     $fixture = workflowSubmission('draft', 1, context: ['propagation' => 'none', 'enabledSections' => '*']);
     expect($fixture['localizations'])->toHaveCount(1);
 
-    $edit = workflowRequest(['route' => 'elements/save-draft', 'target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'currentSiteId' => $f['sites'][0], 'user' => 'editor', 'context' => $fixture['context'], 'body' => ['fields' => ['summary' => 'Edited while pending']]]);
+    $edit = workflowRequest(['route' => 'elements/save-draft', 'target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'currentSiteId' => $f['sites'][0], 'user' => 'editor', 'context' => $fixture['context'], 'body' => ['title' => 'Edited after submitting', 'fields' => ['summary' => 'Edited while pending']]]);
     workflowAssertDenied($edit);
     expect($edit['entry']['summary'])->toBe('Revised summary');
+    expect($edit['entry']['title'])->toEndWith(' revised');
 
     $forms = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'currentSiteId' => $f['sites'][0], 'user' => 'editor', 'context' => $fixture['context'], 'inspectForms' => true]);
     expect($forms['exception'] ?? null)->toBeNull();
     expect($forms['formStatic'])->toBe(['canonical' => false, 'entry' => true]);
+
+    // Only the submitted content reaches the live entry.
+    $approved = workflowApprove($fixture, overrides: ['currentSiteId' => $f['sites'][0]]);
+    workflowAssertSuccess($approved);
+    expect($approved['submission']['complete'])->toBeTrue();
+    expect($approved['canonical']['summary'])->toBe('Revised summary');
+    expect($approved['canonical']['title'])->toEndWith(' revised');
 });
