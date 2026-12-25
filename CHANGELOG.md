@@ -10,6 +10,9 @@
 ### Changed
 - Changed the notes field in the entry sidebar to grow as editors, reviewers and publishers type. ([#825](https://github.com/verbb/workflow/issues/825))
 
+### Fixed
+- Fixed the Role condition for submissions not matching anything when set to Reviewer. Custom sources already saved with it now work without being saved again.
+
 ## 3.2.1 - 2026-12-10
 
 ### Fixed

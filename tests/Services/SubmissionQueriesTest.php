@@ -3,6 +3,7 @@
 use verbb\workflow\elements\Submission;
 use verbb\workflow\elements\conditions\OwnerTypeConditionRule;
 use verbb\workflow\elements\conditions\PendingConditionRule;
+use verbb\workflow\elements\conditions\RoleConditionRule;
 
 it('filters completed and pending flags independently including false values', function() {
     $pending = workflowSubmission('draft');
@@ -107,5 +108,31 @@ it('filters submissions waiting on someone, including between review stages', fu
 
         $matched = array_values(array_filter($query()->all(), fn($submission) => $condition->matchElement($submission)));
         expect(array_map(fn($submission) => $submission->id, $matched))->toBe($expected);
+    }
+});
+
+it('filters submissions last reviewed by a reviewer, including from rules saved with the old value', function() {
+    $submitted = workflowSubmission('draft');
+    $reviewed = workflowAction(workflowSubmission('draft', context: ['reviewStages' => 1]), 'approve-review', 'reviewerOne');
+    workflowAssertSuccess($reviewed);
+
+    $ids = [$submitted['submission']['id'], $reviewed['submission']['id']];
+    $query = fn() => Submission::find()->id($ids)->siteId($submitted['target']['siteId'])->status(null)->orderBy(['id' => SORT_ASC]);
+
+    foreach (['reviewer', 'Rreviewer'] as $value) {
+        foreach (['in' => [$ids[1]], 'ni' => [$ids[0]]] as $operator => $expected) {
+            $condition = Submission::createCondition();
+            $condition->addConditionRule(Craft::$app->getConditions()->createConditionRule(['class' => RoleConditionRule::class, 'operator' => $operator, 'values' => [$value]]));
+            $rule = $condition->getConditionRules()[0];
+            expect($rule->getValues())->toBe(['reviewer'])
+                ->and($rule->getHtml())->toContain('value="reviewer"')->not->toContain('Rreviewer');
+
+            $filtered = $query();
+            $condition->modifyQuery($filtered);
+            expect($filtered->ids())->toBe($expected);
+
+            $matched = array_values(array_filter($query()->all(), fn($submission) => $condition->matchElement($submission)));
+            expect(array_map(fn($submission) => $submission->id, $matched))->toBe($expected);
+        }
     }
 });

@@ -24,6 +24,12 @@ class RoleConditionRule extends BaseMultiSelectConditionRule implements ElementC
         return ['role'];
     }
 
+    public function setValues(array|string $values): void
+    {
+        // The Reviewer option used to be misspelt, so sources and filters saved with it still hold that value.
+        parent::setValues(str_replace('Rreviewer', 'reviewer', $values));
+    }
+
     public function modifyQuery(QueryInterface $query): void
     {
         /** @var ElementQueryInterface $query */
@@ -43,7 +49,7 @@ class RoleConditionRule extends BaseMultiSelectConditionRule implements ElementC
     {
         return [
             ['label' => Craft::t('workflow', 'Editor'), 'value' => 'editor'],
-            ['label' => Craft::t('workflow', 'Reviewer'), 'value' => 'Rreviewer'],
+            ['label' => Craft::t('workflow', 'Reviewer'), 'value' => 'reviewer'],
             ['label' => Craft::t('workflow', 'Publisher'), 'value' => 'publisher'],
         ];
     }
