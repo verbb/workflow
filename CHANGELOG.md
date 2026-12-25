@@ -4,6 +4,7 @@
 
 ### Added
 - Added an Entry Type condition for submissions, so the Submissions page and custom sources can be filtered by the type of the entry that was submitted. ([#824](https://github.com/verbb/workflow/issues/824))
+- Added a Pending condition for submissions, so a custom source can list only the submissions waiting on a reviewer or publisher. ([#824](https://github.com/verbb/workflow/issues/824))
 - Added the `ownerTypeId` parameter to submission queries. ([#824](https://github.com/verbb/workflow/issues/824))
 
 ### Changed

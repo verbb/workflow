@@ -24,6 +24,7 @@ class SubmissionCondition extends ElementCondition
 
         $rules[] = OwnerConditionRule::class;
         $rules[] = OwnerTypeConditionRule::class;
+        $rules[] = PendingConditionRule::class;
         $rules[] = RoleConditionRule::class;
 
         return $rules;

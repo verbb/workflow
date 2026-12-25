@@ -2,6 +2,7 @@
 
 use verbb\workflow\elements\Submission;
 use verbb\workflow\elements\conditions\OwnerTypeConditionRule;
+use verbb\workflow\elements\conditions\PendingConditionRule;
 
 it('filters completed and pending flags independently including false values', function() {
     $pending = workflowSubmission('draft');
@@ -67,6 +68,36 @@ it('filters submissions by the type of the entry they were made on', function() 
         $condition = Submission::createCondition();
         $rule = Craft::$app->getConditions()->createConditionRule(['class' => OwnerTypeConditionRule::class, 'operator' => $operator, 'values' => $values]);
         $condition->addConditionRule($rule);
+        $condition = Craft::$app->getConditions()->createCondition($condition->getConfig());
+        expect($condition->getConditionRules())->toHaveCount(1);
+
+        $filtered = $query();
+        $condition->modifyQuery($filtered);
+        expect($filtered->ids())->toBe($expected);
+
+        $matched = array_values(array_filter($query()->all(), fn($submission) => $condition->matchElement($submission)));
+        expect(array_map(fn($submission) => $submission->id, $matched))->toBe($expected);
+    }
+});
+
+it('filters submissions waiting on someone, including between review stages', function() {
+    $pending = workflowSubmission('draft');
+    $betweenStages = workflowAction(workflowSubmission('draft', context: ['reviewStages' => 1]), 'approve-review', 'reviewerOne');
+    $rejected = workflowAction(workflowSubmission('draft'), 'reject-submission');
+
+    foreach ([$betweenStages, $rejected] as $result) {
+        workflowAssertSuccess($result);
+    }
+
+    $ids = array_map(fn($fixture) => $fixture['submission']['id'], [$pending, $betweenStages, $rejected]);
+    $query = fn() => Submission::find()->id($ids)->siteId($pending['target']['siteId'])->status(null)->orderBy(['id' => SORT_ASC]);
+
+    // The status alone misses a submission a reviewer has approved but a publisher hasn't.
+    expect($query()->status('pending')->ids())->toBe([$ids[0]]);
+
+    foreach ([[true, [$ids[0], $ids[1]]], [false, [$ids[2]]]] as [$value, $expected]) {
+        $condition = Submission::createCondition();
+        $condition->addConditionRule(Craft::$app->getConditions()->createConditionRule(['class' => PendingConditionRule::class, 'value' => $value]));
         $condition = Craft::$app->getConditions()->createCondition($condition->getConfig());
         expect($condition->getConditionRules())->toHaveCount(1);
 
