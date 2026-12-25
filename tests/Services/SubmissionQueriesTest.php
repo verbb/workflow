@@ -1,6 +1,7 @@
 <?php
 
 use verbb\workflow\elements\Submission;
+use verbb\workflow\elements\conditions\OwnerTypeConditionRule;
 
 it('filters completed and pending flags independently including false values', function() {
     $pending = workflowSubmission('draft');
@@ -36,4 +37,44 @@ it('keeps template query criteria consistent with element queries', function() {
     $variable = new verbb\workflow\variables\WorkflowVariable();
     $query = $variable->submissions(['ownerId' => $fixture['target']['canonicalId'], 'ownerSiteId' => $fixture['target']['siteId'], 'ownerDraftId' => $fixture['target']['draftId'], 'isPending' => true, 'isComplete' => false]);
     expect($query->ids())->toBe([$fixture['submission']['id']]);
+});
+
+it('filters submissions by the type of the entry they were made on', function() {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $entries = Craft::$app->getEntries();
+    $articleType = $entries->getEntryTypeById($f['typeId']);
+    $otherType = $entries->getEntryTypeById($f['blockTypeId']);
+
+    $article = workflowSubmission('draft');
+    $other = workflowSubmission('draft');
+    craft\helpers\Db::update(craft\db\Table::ENTRIES, ['typeId' => $otherType->id], ['id' => $other['target']['canonicalId']]);
+
+    $ids = [$article['submission']['id'], $other['submission']['id']];
+    $query = fn() => Submission::find()->id($ids)->siteId($article['target']['siteId'])->status(null)->orderBy(['id' => SORT_ASC]);
+    expect($query()->ownerTypeId($articleType->id)->ids())->toBe([$ids[0]]);
+    expect($query()->ownerTypeId([$articleType->id, $otherType->id])->ids())->toBe($ids);
+    expect($query()->ownerTypeId(['not', $articleType->id])->ids())->toBe([$ids[1]]);
+
+    // Go through a saved config, as custom sources do, and check both halves of the rule agree.
+    $cases = [
+        ['in', [$articleType->uid], [$ids[0]]],
+        ['in', [$articleType->uid, $otherType->uid], $ids],
+        ['ni', [$articleType->uid], [$ids[1]]],
+        ['in', [], $ids],
+    ];
+
+    foreach ($cases as [$operator, $values, $expected]) {
+        $condition = Submission::createCondition();
+        $rule = Craft::$app->getConditions()->createConditionRule(['class' => OwnerTypeConditionRule::class, 'operator' => $operator, 'values' => $values]);
+        $condition->addConditionRule($rule);
+        $condition = Craft::$app->getConditions()->createCondition($condition->getConfig());
+        expect($condition->getConditionRules())->toHaveCount(1);
+
+        $filtered = $query();
+        $condition->modifyQuery($filtered);
+        expect($filtered->ids())->toBe($expected);
+
+        $matched = array_values(array_filter($query()->all(), fn($submission) => $condition->matchElement($submission)));
+        expect(array_map(fn($submission) => $submission->id, $matched))->toBe($expected);
+    }
 });

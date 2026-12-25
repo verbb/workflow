@@ -443,6 +443,37 @@ $submissions = \verbb\workflow\elements\Submission::find()
 :::
 
 ::: reference
+### `ownerTypeId`
+
+Narrows the query results based on the type of the entry the submission was made on, per the entry type’s ID.
+
+| Value | Fetches submissions…
+| - | -
+| `1` | made on entries of the type with an ID of 1.
+| `'not 1'` | not made on entries of the type with an ID of 1.
+| `[1, 2]` | made on entries of the type with an ID of 1 or 2.
+| `['not', 1, 2]` | not made on entries of the type with an ID of 1 or 2.
+
+::: code
+```twig Twig
+{# Fetch submissions waiting for review on entries of the same type #}
+{% set submissions = craft.workflow.submissions()
+    .ownerTypeId(entry.type.id)
+    .isPending(true)
+    .all() %}
+```
+
+```php PHP
+// Fetch submissions waiting for review on entries of the same type
+$submissions = \verbb\workflow\elements\Submission::find()
+    ->ownerTypeId($entry->getType()->id)
+    ->isPending(true)
+    ->all();
+```
+:::
+:::
+
+::: reference
 ### `publisherId`
 
 Narrows the query results to submissions whose latest publisher review was made by a user, per their ID.

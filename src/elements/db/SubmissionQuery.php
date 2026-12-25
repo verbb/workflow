@@ -6,6 +6,7 @@ use verbb\workflow\helpers\McpBoundary;
 use verbb\workflow\models\Review;
 
 use craft\db\Query;
+use craft\db\Table;
 use craft\elements\db\ElementQuery;
 use craft\helpers\Db;
 
@@ -16,6 +17,7 @@ class SubmissionQuery extends ElementQuery
 
     public mixed $ownerId = null;
     public mixed $ownerSiteId = null;
+    public mixed $ownerTypeId = null;
     public mixed $isComplete = null;
     public mixed $isPending = null;
 
@@ -39,6 +41,13 @@ class SubmissionQuery extends ElementQuery
     public function ownerSiteId($value): static
     {
         $this->ownerSiteId = $value;
+
+        return $this;
+    }
+
+    public function ownerTypeId($value): static
+    {
+        $this->ownerTypeId = $value;
 
         return $this;
     }
@@ -125,6 +134,15 @@ class SubmissionQuery extends ElementQuery
 
         if ($this->ownerSiteId) {
             $this->subQuery->andWhere(Db::parseParam('workflow_submissions.ownerSiteId', $this->ownerSiteId));
+        }
+
+        if ($this->ownerTypeId) {
+            // The owner is the canonical entry, so a type changed in a draft only counts once the draft is applied.
+            $this->subQuery->andWhere(['workflow_submissions.ownerId' => (new Query())
+                ->select(['id'])
+                ->from([Table::ENTRIES])
+                ->where(Db::parseNumericParam('typeId', $this->ownerTypeId)),
+            ]);
         }
 
         if ($this->isComplete !== null) {

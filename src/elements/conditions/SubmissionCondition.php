@@ -23,6 +23,7 @@ class SubmissionCondition extends ElementCondition
         ArrayHelper::removeValue($rules, SlugConditionRule::class);
 
         $rules[] = OwnerConditionRule::class;
+        $rules[] = OwnerTypeConditionRule::class;
         $rules[] = RoleConditionRule::class;
 
         return $rules;
