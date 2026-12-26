@@ -32,7 +32,7 @@ This example belongs in an account template for editors, and lists the entries t
         <p>Submitted {{ submission.dateCreated | date('j F Y') }}. {{ statusLabels[submission.status] ?? submission.status }}.</p>
 
         {% if submission.notes %}
-            <blockquote>{{ submission.notes }}</blockquote>
+            <blockquote>{{ submission.notes|raw }}</blockquote>
         {% endif %}
     </article>
 {% else %}
@@ -44,7 +44,7 @@ An editor with two submissions sees each entry's title and submission date, foll
 
 `.editorId(currentUser.id)` finds the submissions this user made. `.status(null)` includes every submission, whatever its review status. To show only the ones still in progress, add `.isComplete(false)`, which leaves out approved and withdrawn submissions.
 
-A submission's `status` and `notes` come from its most recent review. Its `status` is `pending`, `approved`, `rejected` or `revoked`, which the example turns into friendlier wording. `owner` is the entry the submission was made on. To show every review rather than the latest, loop over `submission.getReviews()`, as described in the [Submission](docs:reference/submission) reference.
+A submission's `status` and `notes` come from its most recent review. Notes are already HTML-encoded, so print them with `raw`, or characters such as quotes and accented letters show as entities. Its `status` is `pending`, `approved`, `rejected` or `revoked`, which the example turns into friendlier wording. `owner` is the entry the submission was made on. To show every review rather than the latest, loop over `submission.getReviews()`, as described in the [Submission](docs:reference/submission) reference.
 
 ## Showing That an Entry Is Waiting for Review
 

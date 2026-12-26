@@ -25,6 +25,28 @@ it('reports each role across sites until the first submission', function() {
     }
 });
 
+it('offers to create a user group on the editions that have them', function(craft\enums\CmsEdition $edition, bool $offered) {
+    $db = Craft::$app->getDb();
+    $transaction = $db->beginTransaction();
+    $current = Craft::$app->edition;
+
+    try {
+        $db->createCommand()->delete('{{%workflow_submissions}}')->execute();
+        $db->createCommand()->delete('{{%sequences}}', ['name' => Submissions::FIRST_SUBMISSION_SEQUENCE])->execute();
+        Craft::$app->edition = $edition;
+
+        expect(Workflow::$plugin->getSubmissions()->getSetupSteps()['canCreateUserGroups'])->toBe($offered);
+    } finally {
+        Craft::$app->edition = $current;
+        $transaction->rollBack();
+    }
+})->with([
+    'Solo' => [craft\enums\CmsEdition::Solo, false],
+    'Team' => [craft\enums\CmsEdition::Team, false],
+    'Pro' => [craft\enums\CmsEdition::Pro, true],
+    'Enterprise' => [craft\enums\CmsEdition::Enterprise, true],
+]);
+
 it('keeps the setup checklist away after the first submission is deleted', function() {
     $fixture = workflowSubmission('draft');
     $submissionId = $fixture['submission']['id'];

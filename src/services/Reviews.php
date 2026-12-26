@@ -4,7 +4,6 @@ namespace verbb\workflow\services;
 use verbb\workflow\Workflow;
 use verbb\workflow\elements\Submission;
 use verbb\workflow\events\ReviewEvent;
-use verbb\workflow\helpers\StringHelper;
 use verbb\workflow\models\Review;
 use verbb\workflow\records\Review as ReviewRecord;
 
@@ -54,6 +53,21 @@ class Reviews extends Component
         }
 
         return $results;
+    }
+
+    public function getReviewsBySubmissionIds(array $submissionIds): array
+    {
+        $reviews = array_fill_keys($submissionIds, []);
+
+        $results = $this->_createReviewQuery()
+            ->where(['submissionId' => $submissionIds])
+            ->all();
+
+        foreach ($results as $result) {
+            $reviews[$result['submissionId']][] = new Review($result);
+        }
+
+        return $reviews;
     }
 
     public function getReviewById(int $id): ?Review
@@ -113,6 +127,7 @@ class Reviews extends Component
 
         if ($runValidation && !$review->validate()) {
             Workflow::info('Review not saved due to validation error.');
+
             return false;
         }
 
@@ -125,17 +140,21 @@ class Reviews extends Component
         $reviewRecord->userId = $review->userId;
         $reviewRecord->role = $review->role;
         $reviewRecord->status = $review->status;
-        $reviewRecord->notes = StringHelper::sanitizeNotes($review->getNotes(false));
+        $reviewRecord->notes = $review->getEncodedNotes();
         $reviewRecord->data = $review->data;
 
         if (!$reviewRecord->save(false)) {
             Workflow::info('Review record could not be saved.');
+
             return false;
         }
 
         if (!$review->id) {
             $review->id = $reviewRecord->id;
         }
+
+        // A submission's status comes from its latest review, so cached submission queries are now out of date
+        Craft::$app->getElements()->invalidateCachesForElementType(Submission::class);
 
         // Fire an 'afterSaveReview' event
         if ($this->hasEventHandlers(self::EVENT_AFTER_SAVE_REVIEW)) {
@@ -169,6 +188,9 @@ class Reviews extends Component
         }
 
         Db::delete('{{%workflow_reviews}}', ['id' => $review->id]);
+
+        // A submission's status comes from its latest review, so cached submission queries are now out of date
+        Craft::$app->getElements()->invalidateCachesForElementType(Submission::class);
 
         // Fire an 'afterDeleteReview' event
         if ($this->hasEventHandlers(self::EVENT_AFTER_DELETE_REVIEW)) {

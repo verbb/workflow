@@ -75,6 +75,20 @@ it('validates publisher notes before applying content', function() {
     expect($result['canonical']['summary'])->toBe('Original summary');
 });
 
+it('says that notes are missing in the response', function(string $action, string $notes = '', string $kind = 'draft') {
+    $context = ['editorNotesRequired' => true, 'publisherNotesRequired' => true];
+    if ($action === 'save-submission') {
+        $draft = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor']);
+        $result = workflowRequest(['route' => 'elements/save-draft', 'target' => $draft['target'], 'siteId' => $draft['target']['siteId'], 'user' => 'editor', 'context' => $context, 'body' => ['workflow-action' => $action, 'workflowNotes' => $notes]]);
+    } else {
+        // Craft's own button doesn't post an action.
+        $body = $action === 'apply-draft' ? ['workflow-action' => null] : [];
+        $result = workflowApprove(workflowSubmission($kind), $action, ['context' => $context, 'body' => ['workflowNotes' => $notes] + $body]);
+    }
+    expect($result['response']['errors'])->toBe(['workflowNotes' => ['Notes are required']]);
+    expect($result['canonical']['summary'])->toBe('Original summary');
+})->with([['save-submission'], ['save-submission', '  '], ['approve-submission'], ['approve-submission', '  '], ['approve-submission', '  ', 'canonical'], ['approve-apply-submission'], ['apply-draft']]);
+
 it('accepts an enabled front-end submission', function() {
     $result = workflowRequest(['route' => 'workflow/elements/save-entry', 'cp' => false, 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission', 'enabled' => true]]);
     expect($result['exception'] ?? null)->toBeNull();

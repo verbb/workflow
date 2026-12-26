@@ -44,6 +44,11 @@ class Submissions extends Widget
             $query->siteId($this->siteId);
         }
 
+        // Submissions exist on every site their entry does, so only show each of them once.
+        if ($this->siteId === '*') {
+            $query->unique();
+        }
+
         $submissions = $query->all();
 
         // Return only submissions that are viewable for the current user

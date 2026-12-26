@@ -3,6 +3,11 @@
 // Craft 5.12's MCP server: Workflow's tools, its read-only element adapter and its query boundary.
 uses()->group('mcp');
 
+beforeEach(function() {
+    // The list stops at 100, and other tests leave submissions pending.
+    Craft::$app->getDb()->createCommand()->update('{{%workflow_submissions}}', ['isPending' => false], ['isPending' => true])->execute();
+});
+
 function workflowMcpIds(array $result): array
 {
     expect($result['exception'] ?? null)->toBeNull();
@@ -127,6 +132,20 @@ it('reads a submission with its draft, live-entry changes and plain-text notes',
         ->and($read['reviews'][1]['notes'])->toBe('Shorten the summary & check <b>links</b>.');
 });
 
+it('leaves newer live-entry edits that approving would keep out of the changes', function() {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft');
+    // The fixture makes the entry and its draft in one request, which Craft records as a change to the draft's authors.
+    craft\helpers\Db::delete('{{%changedattributes}}', ['elementId' => $fixture['target']['elementId'], 'attribute' => 'authorIds']);
+    sleep(1);
+    workflowRequest(['target' => array_replace($fixture['target'], ['elementId' => $fixture['target']['canonicalId'], 'draftId' => null]), 'alter' => 'attributes', 'attributes' => ['slug' => 'newer-live-slug', 'authorIds' => [$f['users']['editorTwo']]], 'fields' => ['summary' => 'Newer live summary', 'details' => [['col1' => 'Newer live row']]]]);
+    $result = workflowMcp('workflow_submissions_get', ['submissionId' => $fixture['submission']['id']], 'publisher', $fixture);
+    expect($result['mcp']['error'] ?? null)->toBeNull();
+    $changes = array_column($result['mcp']['result']['changes'], null, 'name');
+    expect($changes)->toHaveKeys(['title', 'summary'])->not->toHaveKeys(['details', 'slug', 'authorId']);
+    expect($changes['summary']['old'])->toBe('Newer live summary');
+});
+
 it('lets reviewers without the Submissions permission read and decide, but hides others', function() {
     $fixture = workflowSubmission('draft', context: ['reviewStages' => 1]);
 
@@ -190,6 +209,19 @@ it('records reviewer decisions like the entry sidebar, with the same notificatio
         ->and($result['canonical']['summary'])->toBe('Original summary')
         ->and(workflowRecipients($result))->toBe(workflowRecipients($control));
 })->with([['approved', 'approve-review'], ['rejected', 'reject-review']]);
+
+it('reads and approves a submission when the entry’s label format has an error', function() {
+    $fixture = workflowSubmission('cp', context: ['withoutTitles' => true, 'uiLabelFormat' => 'Quote: {summary}']);
+    $fixture['context']['uiLabelFormat'] = '{summary|missingFilter}';
+
+    $read = workflowMcp('workflow_submissions_get', ['submissionId' => $fixture['submission']['id']], 'publisher', $fixture);
+    expect($read['mcp']['error'] ?? null)->toBeNull()
+        ->and($read['mcp']['result']['submission']['title'])->toBeNull();
+
+    $approved = workflowMcp('workflow_submissions_approve', ['submissionId' => $fixture['submission']['id']], 'publisher', $fixture);
+    expect($approved['mcp']['error'] ?? null)->toBeNull()
+        ->and($approved['mcp']['result']['published'])->toBeTrue();
+});
 
 it('rejects as a publisher and returns the submission to its editor', function() {
     $fixture = workflowSubmission('draft', context: ['notifications' => true]);

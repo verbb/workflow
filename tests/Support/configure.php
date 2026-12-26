@@ -30,6 +30,30 @@ if ($context['selfApprovalGroup'] ?? false) {
 if ($context['selfApprovalEvent'] ?? false) {
     $p->getSubmissions()->on(verbb\workflow\services\Submissions::EVENT_DEFINE_PUBLISHER_SELF_APPROVAL, fn($event) => $event->allowSelfApproval = true);
 }
+if ($context['hiddenAction'] ?? false) {
+    // Registered before the next one, so that it isn't last
+    $p->getActions()->on(verbb\workflow\services\Actions::EVENT_REGISTER_PUBLISHER_ACTIONS, function($event) {
+        $event->actions[] = get_class(new class extends verbb\workflow\base\Action {
+            public static function id(): string
+            {
+                return 'hidden-action';
+            }
+
+            public static function displayName(): string
+            {
+                return 'Hidden action';
+            }
+        });
+    });
+}
+
+if ($context['withoutTitles'] ?? false) {
+    foreach ($app->getEntries()->getAllEntryTypes() as $entryType) {
+        $entryType->hasTitleField = false;
+        $entryType->titleFormat = null;
+        $entryType->uiLabelFormat = $context['uiLabelFormat'] ?? '{title}';
+    }
+}
 if ($context['approveOnly'] ?? false) {
     $p->getActions()->on(verbb\workflow\services\Actions::EVENT_REGISTER_PUBLISHER_ACTIONS, function($event) {
         $event->actions[] = verbb\workflow\actions\ApproveOnlySubmission::class;
@@ -55,6 +79,13 @@ if ($context['notifications'] ?? false) {
         $settings->$key = ($context['notifications'][$key] ?? true);
     }
 }
+if (isset($context['requiredField'])) {
+    foreach ($app->getEntries()->getEntryTypeById($f['typeId'])->getFieldLayout()->getCustomFieldElements() as $layoutElement) {
+        if ($layoutElement->getField()->handle === $context['requiredField']) {
+            $layoutElement->required = true;
+        }
+    }
+}
 if ($context['cancelMail'] ?? false) {
     foreach (['beforeSendEditorEmail', 'beforeSendReviewerEmail', 'beforeSendPublisherEmail'] as $eventName) {
         $p->getEmails()->on($eventName, fn($event) => $event->isValid = false);
@@ -63,6 +94,9 @@ if ($context['cancelMail'] ?? false) {
 
 if (array_key_exists('versioning', $context)) {
     $app->getEntries()->getSectionById($f['sectionId'])->enableVersioning = $context['versioning'];
+}
+if (isset($context['sectionName'])) {
+    $app->getEntries()->getSectionById($f['sectionId'])->name = $context['sectionName'];
 }
 if (array_key_exists('persistNotesRequirement', $input)) {
     $settings->publisherNotesRequired[$siteUid] = $input['persistNotesRequirement'];

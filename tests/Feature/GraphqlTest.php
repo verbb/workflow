@@ -36,3 +36,21 @@ it('omits the GraphQL submission query without Workflow scope', function() {
     expect($result['graphql']['data'])->toBe([]);
     expect($result['graphql']['data']['workflowSubmissions'] ?? null)->toBeNull();
 });
+
+it('returns the current status from GraphQL after a review is added or deleted', function() {
+    $fixture = workflowSubmission('draft');
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $id = $fixture['submission']['id'];
+    $schema = new craft\models\GqlSchema(['name' => 'Cached status', 'scope' => ['workflowSubmissions:read', 'sections.' . $f['sectionUid'] . ':read', 'sites.' . Craft::$app->getSites()->getSiteById($f['sites'][0])->uid . ':read', 'elements.inactive:read']]);
+    $status = fn() => Craft::$app->getGql()->executeQuery($schema, "{ workflowSubmissions(id: $id) { status } }")['data']['workflowSubmissions'][0]['status'] ?? null;
+    expect($status())->toBe('pending');
+
+    $reviews = verbb\workflow\Workflow::$plugin->getReviews();
+    $pending = $reviews->getReviewById($fixture['submission']['reviewId']);
+    $approval = new verbb\workflow\models\Review(['submissionId' => $id, 'elementId' => $pending->elementId, 'elementSiteId' => $pending->elementSiteId, 'draftId' => $pending->draftId, 'userId' => $f['users']['reviewerOne'], 'role' => 'reviewer', 'status' => 'approved', 'data' => $pending->data]);
+    expect($reviews->saveReview($approval))->toBeTrue();
+    expect($status())->toBe('approved');
+
+    expect($reviews->deleteReviewById($approval->id))->toBeTrue();
+    expect($status())->toBe('pending');
+});

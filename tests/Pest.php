@@ -101,10 +101,10 @@ function workflowAssertSuccess(array $result): void
     expect($result['error'])->toBeNull();
 }
 
-function workflowBulk(array $fixtures, string $status, string $user = 'publisher'): array
+function workflowBulk(array $fixtures, string $status, string $user = 'publisher', array $context = []): array
 {
     return workflowRequest([
-        'route' => 'element-indexes/perform-action', 'user' => $user,
+        'route' => 'element-indexes/perform-action', 'user' => $user, 'context' => $context,
         'body' => ['elementType' => verbb\workflow\elements\Submission::class, 'elementAction' => verbb\workflow\elements\actions\SetStatus::class, 'elementIds' => array_column(array_column($fixtures, 'submission'), 'id'), 'status' => $status, 'viewState' => ['mode' => 'table', 'static' => false], 'source' => '*', 'context' => 'index', 'criteria' => ['siteId' => $fixtures[0]['target']['siteId'], 'status' => null]],
     ]);
 }

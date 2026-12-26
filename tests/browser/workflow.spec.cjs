@@ -14,6 +14,33 @@ async function approve(page) {
 
 const inspect = fixture => request({target: fixture.target});
 
+function resubmit(fixture) {
+    const {id, reviewId} = fixture.submission;
+    const rejected = request({route: 'elements/save-draft', user: 'publisher', target: fixture.target, body: {submissionId: id, workflowReviewId: reviewId, 'workflow-action': 'reject-submission'}});
+    const result = request({route: 'elements/save-draft', user: 'editor', target: fixture.target, body: {submissionId: id, workflowReviewId: rejected.submission.reviewId, 'workflow-action': 'save-submission', fields: {summary: 'Corrected submission'}}});
+    expect(result.submission.reviewCount).toBe(3);
+}
+
+async function openSlideout(page, fixture) {
+    await page.getByRole('searchbox').or(page.getByRole('textbox', {name: 'Search', exact: true})).first().fill(fixture.entry.title);
+    const row = page.locator(`tr[data-id="${fixture.target.elementId}"]`);
+    await row.locator('td').nth(1).dblclick();
+    const slideout = page.locator('.slideout:visible').last();
+    // Craft tucks the sidebar away in narrower windows.
+    const sidebarBtn = slideout.getByRole('button', {name: /^(Show|Hide) sidebar$/});
+    await expect(sidebarBtn).toBeVisible();
+    const showBtn = slideout.getByRole('button', {name: 'Show sidebar', exact: true});
+    if (await showBtn.isVisible()) await showBtn.click();
+    await expect(slideout.locator('.workflow-pane, .workflow-submission').first()).toBeVisible();
+    return slideout;
+}
+
+async function openDraftsIndex(page) {
+    await page.goto('/admin/content/entries/articles');
+    await page.locator('.statusmenubtn:visible').click();
+    await page.locator('.menu:visible').getByText('Drafts', {exact: true}).click();
+}
+
 test('editor submits and revokes a draft through the sidebar', async ({page}) => {
     const fixture = draft();
     await openDraft(page, fixture, 'editor');
@@ -30,6 +57,18 @@ test('editor submits and revokes a draft through the sidebar', async ({page}) =>
     expect(result.entry.summary).toBe('Browser-reviewed content');
 });
 
+test('viewing a submitted draft in a slideout leaves the entries index alone', async ({page}) => {
+    const fixture = draft(true);
+    await login(page, 'canonicalEditor');
+    await openDraftsIndex(page);
+    const newEntry = page.locator('#action-buttons .btn.submit').first();
+    await expect(newEntry).toBeVisible();
+    const slideout = await openSlideout(page, fixture);
+    await slideout.getByRole('button', {name: 'Cancel', exact: true}).or(slideout.getByRole('button', {name: 'Close', exact: true})).first().click();
+    await expect(slideout).toBeHidden();
+    await expect(newEntry).toBeVisible();
+});
+
 test('publisher approves through the Workflow action menu', async ({page}) => {
     const fixture = draft(true);
     await openDraft(page, fixture, 'publisher');
@@ -40,6 +79,40 @@ test('publisher approves through the Workflow action menu', async ({page}) => {
     expect(result.canonical.summary).toBe('Revised summary');
     expect(result.submission.reviewCount).toBe(2);
     expect(result.draftExists).toBe(false);
+});
+
+test('View changes opens in every slideout on the same page', async ({page}) => {
+    const fixtures = [1, 2].map(() => {
+        const fixture = draft(true);
+        resubmit(fixture);
+        return inspect(fixture);
+    });
+    await login(page, 'publisher');
+    await openDraftsIndex(page);
+    for (const fixture of fixtures) {
+        const slideout = await openSlideout(page, fixture);
+        // The link sits in a collapsed part of the history, which isn't what's being tested.
+        await slideout.locator('[data-workflow-view-changes]').first().dispatchEvent('click');
+        const modal = page.locator('.workflow-review-compare-modal:visible');
+        await expect(modal.locator('.workflow-compare-review-content')).toBeVisible();
+        await modal.getByText('Close', {exact: true}).click();
+        await expect(modal).toBeHidden();
+        await slideout.getByRole('button', {name: 'Cancel', exact: true}).or(slideout.getByRole('button', {name: 'Close', exact: true})).first().click();
+        await expect(slideout).toBeHidden();
+    }
+});
+
+test('View changes can be reached and opened with the keyboard', async ({page}) => {
+    const fixture = draft(true);
+    resubmit(fixture);
+    await openDraft(page, fixture, 'editor');
+    const history = page.locator('.workflow-history', {has: page.locator('[data-workflow-view-changes]')}).first();
+    await history.locator('.fieldtoggle').focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Tab');
+    await expect(history.locator('[data-workflow-view-changes]')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.workflow-review-compare-modal:visible .workflow-compare-review-content')).toBeVisible();
 });
 
 test('required publisher notes are enforced before publishing', async ({page}) => {
@@ -112,3 +185,23 @@ test('a suspended publisher cannot approve from an already open editor', async (
         request({mutateUsers: changed.restoreUsers, user: 'admin'});
     }
 });
+
+for (const twice of [false, true]) {
+    test(`a refused submission in a slideout is not sent again by autosave${twice ? ' after choosing the button twice' : ''}`, async ({page}) => {
+        const fixture = draft();
+        await login(page, 'editor');
+        await openDraftsIndex(page);
+        const slideout = await openSlideout(page, fixture);
+        const summary = slideout.getByRole('textbox', {name: 'Summary Required', exact: true});
+        await summary.fill('');
+        const submit = slideout.getByText('Save draft and submit for review', {exact: true});
+        await (twice ? submit.dblclick() : submit.click());
+        await expect(slideout.getByText('Summary cannot be blank.').first()).toBeVisible();
+        const autosave = page.waitForResponse(response => response.url().includes('save-draft') && response.ok());
+        await summary.fill('Corrected summary');
+        await autosave;
+        const result = inspect(fixture);
+        expect(result.submission).toBeFalsy();
+        expect(result.entry.summary).toBe('Corrected summary');
+    });
+}

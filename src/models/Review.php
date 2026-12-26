@@ -6,14 +6,23 @@ use verbb\workflow\elements\Submission;
 use verbb\workflow\helpers\StringHelper;
 
 use Craft;
+use craft\base\ElementContainerFieldInterface;
 use craft\base\ElementInterface;
+use craft\base\FieldInterface;
 use craft\base\Model;
+use craft\behaviors\CustomFieldBehavior;
 use craft\elements\Entry;
 use craft\elements\User;
+use craft\elements\db\ElementQueryInterface;
+use craft\fields\Addresses;
+use craft\fields\BaseRelationField;
+use craft\fields\ContentBlock;
+use craft\fields\Matrix;
 use craft\helpers\ArrayHelper;
 use craft\helpers\Html;
 use craft\helpers\Json;
 use craft\helpers\Template;
+use craft\models\FieldLayout;
 use craft\web\twig\AllowedInSandbox;
 
 use DateTime;
@@ -86,6 +95,7 @@ class Review extends Model
     public ?string $uid = null;
 
     private ?string $_notes = null;
+    private bool $_notesEncoded = false;
     private ?Submission $_submission = null;
     private ?ElementInterface $_element = null;
     private ?ElementInterface $_user = null;
@@ -93,6 +103,14 @@ class Review extends Model
 
     // Public Methods
     // =========================================================================
+
+    public function init(): void
+    {
+        parent::init();
+
+        // Notes are encoded when they're stored.
+        $this->_notesEncoded = $this->uid !== null && (string)$this->_notes !== '';
+    }
 
     public function attributes(): array
     {
@@ -104,6 +122,8 @@ class Review extends Model
 
     public function setNotes($value): void
     {
+        // Changes to existing notes are usually made to what `getNotes()` returns, which is encoded. Text set over a blank note isn't.
+        $this->_notesEncoded = $this->_notesEncoded || (string)$this->_notes !== '';
         $this->_notes = $value;
     }
 
@@ -111,6 +131,19 @@ class Review extends Model
     public function getNotes(bool $sanitize = true): ?string
     {
         return $sanitize ? StringHelper::normalizeNotesForOutput($this->_notes) : $this->_notes;
+    }
+
+    /**
+     * Returns the notes to store, encoded once.
+     */
+    public function getEncodedNotes(): string
+    {
+        return (string)($this->_notesEncoded ? $this->getNotes() : StringHelper::sanitizeNotes($this->_notes));
+    }
+
+    public function setSubmission(Submission $submission): void
+    {
+        $this->_submission = $submission;
     }
 
     public function getSubmission(): ?Submission
@@ -124,6 +157,11 @@ class Review extends Model
         }
 
         return null;
+    }
+
+    public function setElement(ElementInterface $element): void
+    {
+        $this->_element = $element;
     }
 
     public function getElement(): ?ElementInterface
@@ -152,10 +190,20 @@ class Review extends Model
                 return null;
             }
 
+            // Craft leaves drafts behind when their section is deleted, and they can't be used without it.
+            if ($element instanceof Entry && $element->sectionId && !Craft::$app->getEntries()->getSectionById($element->sectionId)) {
+                return null;
+            }
+
             return $this->_element = $element;
         }
 
         return null;
+    }
+
+    public function setUser(User $user): void
+    {
+        $this->_user = $user;
     }
 
     #[AllowedInSandbox]
@@ -187,14 +235,36 @@ class Review extends Model
         }
 
         if ($element) {
+            // Craft copies a draft's shared nested entries as soon as their content is set. This is only for display, so
+            // use a copy that isn't treated as a draft.
+            $element = clone $element;
+            $element->draftId = null;
+            $element->isProvisionalDraft = false;
+            $element->setCanonicalId(null);
+
+            // The section or entry type could've been deleted since, so use what the entry has now
+            if (!Craft::$app->getEntries()->getSectionById((int)($attributes['sectionId'] ?? 0))) {
+                unset($attributes['sectionId']);
+            }
+
+            if (!Craft::$app->getEntries()->getEntryTypeById((int)($attributes['typeId'] ?? 0), true)) {
+                unset($attributes['typeId']);
+            }
+
             $element->setAttributes($attributes, false);
 
             if ($fieldLayout = $element->getFieldLayout()) {
                 foreach ($fieldLayout->getCustomFields() as $field) {
-                    $fieldValue = $fieldContent[$field->handle . ':' . $field->id] ?? null;
+                    $fieldKey = $field->handle . ':' . $field->id;
+                    // Workflow 1 stored these by the field's ID only
+                    $fieldContent[$fieldKey] = $this->_getFieldValue($field, $fieldContent[$fieldKey] ?? $fieldContent[$field->id] ?? null, $element);
 
-                    $element->setFieldValue($field->handle, $fieldValue);
+                    $element->setFieldValue($field->handle, $fieldContent[$fieldKey]);
                 }
+
+                $this->_detachNestedElements($element);
+
+                $this->_identifyNestedElements($element, $fieldContent);
             }
         }
 
@@ -231,7 +301,15 @@ class Review extends Model
 
     public function hasChanges(): bool
     {
-        $oldReview = Workflow::$plugin->getReviews()->getPreviousReviewById($this->id);
+        // Use the submission's reviews when we have them, rather than loading them all again for each review
+        $reviews = array_values($this->_submission?->getReviews() ?? []);
+        $position = array_search($this->id, array_column($reviews, 'id'));
+
+        if ($position !== false) {
+            $oldReview = $reviews[$position + 1] ?? null;
+        } else {
+            $oldReview = Workflow::$plugin->getReviews()->getPreviousReviewById($this->id);
+        }
 
         if ($oldReview) {
             return (bool)Workflow::$plugin->getContent()->getDiff(($oldReview->data ?? []), ($this->data ?? []));
@@ -249,7 +327,7 @@ class Review extends Model
         $rules = parent::defineRules();
 
         $rules[] = [['notes'], function(string $attribute): void {
-            $notes = StringHelper::sanitizeNotes($this->getNotes(false));
+            $notes = $this->getEncodedNotes();
             $site = $this->elementSiteId ? Craft::$app->getSites()->getSiteById($this->elementSiteId) : null;
 
             // Native draft application and status changes must validate the same notes as the entry form.
@@ -283,4 +361,130 @@ class Review extends Model
         return $rules;
     }
 
+
+    // Private Methods
+    // =========================================================================
+
+    private function _identifyNestedElements(ElementInterface $element, array $fieldContent): void
+    {
+        // A stored block that's no longer part of the entry becomes a new, unsaved one, and Craft won't show any
+        // nested entries for those. It's only used for display, so give it the ID it was stored with.
+        foreach ($element->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+            $content = $fieldContent[$field->handle . ':' . $field->id] ?? $fieldContent[$field->handle] ?? null;
+
+            if (!is_array($content)) {
+                continue;
+            }
+
+            $value = $element->getFieldValue($field->handle);
+
+            if ($field instanceof Matrix && $value instanceof ElementQueryInterface) {
+                $nestedElements = $value->getCachedResult() ?? [];
+                $matchesContent = count($nestedElements) === count($content);
+
+                foreach ($nestedElements as $key => $nestedElement) {
+                    $storedId = $matchesContent ? (int)array_keys($content)[$key] : 0;
+                    $nestedElement->id ??= $storedId ?: $element->id;
+
+                    $this->_identifyNestedElements($nestedElement, array_values($content)[$key]['fields'] ?? []);
+                }
+            } elseif ($field instanceof ContentBlock && $value instanceof ElementInterface) {
+                $value->id ??= $element->id;
+
+                $this->_identifyNestedElements($value, $content['fields'] ?? []);
+            }
+        }
+    }
+
+    private function _detachNestedElements(ElementInterface $element): void
+    {
+        // Nested elements that the draft has changed would have their own nested content copied in the same way. Craft doesn't
+        // set that until it's read, so do this for each level before reading the next.
+        foreach ($element->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+            if (!$field instanceof ElementContainerFieldInterface) {
+                continue;
+            }
+
+            $value = $element->getFieldValue($field->handle);
+            $nestedElements = $value instanceof ElementQueryInterface ? ($value->getCachedResult() ?? []) : [$value];
+
+            foreach ($nestedElements as $nestedElement) {
+                if ($nestedElement instanceof ElementInterface) {
+                    $nestedElement->draftId = null;
+                    $nestedElement->setCanonicalId(null);
+
+                    $this->_detachNestedElements($nestedElement);
+                }
+            }
+        }
+    }
+
+    private function _getFieldValue(FieldInterface $field, mixed $value, ?ElementInterface $element = null): mixed
+    {
+        // The field could've been another type when the review was stored, so leave out anything that isn't nested content
+        if ($field instanceof Matrix || $field instanceof Addresses) {
+            $value = is_array($value) ? array_filter($value, 'is_array') : null;
+        } elseif ($field instanceof ContentBlock && !is_array($value)) {
+            $value = null;
+        } elseif (is_array($value) && !$field instanceof ElementContainerFieldInterface) {
+            // The same goes for nested content, once its field is another type that can't read it
+            try {
+                $field->normalizeValue($value, $element);
+            } catch (Throwable) {
+                $value = null;
+            }
+        }
+
+        // Craft reads `null` as "what the element has now" for these, so give them no content instead
+        if ($value === null) {
+            if ($field instanceof ContentBlock) {
+                // Craft saves a new Content Block when it displays an empty one, so blank the fields of the current one
+                $value = ['fields' => []];
+            } elseif ($field instanceof ElementContainerFieldInterface || $field instanceof BaseRelationField) {
+                return '';
+            }
+        }
+
+        if (!is_array($value)) {
+            return $value;
+        }
+
+        if ($field instanceof ContentBlock) {
+            $value['fields'] = $this->_getNestedFieldValues($field->getFieldLayout(), $value['fields'] ?? []);
+        } elseif ($field instanceof Addresses) {
+            foreach ($value as $key => $address) {
+                $value[$key]['fields'] = $this->_getNestedFieldValues(Craft::$app->getAddresses()->getFieldLayout(), $address['fields'] ?? []);
+            }
+        } elseif ($field instanceof Matrix) {
+            $entryTypes = ArrayHelper::index($field->getEntryTypes(), 'handle');
+
+            foreach ($value as $key => $entry) {
+                $fieldLayout = ($entryTypes[$entry['type'] ?? ''] ?? null)?->getFieldLayout();
+                $value[$key]['fields'] = $this->_getNestedFieldValues($fieldLayout, $entry['fields'] ?? []);
+            }
+        }
+
+        return $value;
+    }
+
+    private function _getNestedFieldValues(?FieldLayout $fieldLayout, array $content): array
+    {
+        $values = [];
+
+        // Craft throws an error for a stored field that has since been renamed or deleted
+        if (!$fieldLayout) {
+            foreach (array_intersect_key($content, CustomFieldBehavior::$fieldHandles) as $handle => $value) {
+                $field = Craft::$app->getFields()->getFieldByHandle($handle);
+                $values[$handle] = $field ? $this->_getFieldValue($field, $value) : $value;
+            }
+
+            return $values;
+        }
+
+        foreach ($fieldLayout->getCustomFields() as $field) {
+            $values[$field->handle] = $this->_getFieldValue($field, $content[$field->handle] ?? null);
+        }
+
+        return $values;
+    }
 }

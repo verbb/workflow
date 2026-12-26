@@ -14,6 +14,7 @@ use craft\base\ElementInterface;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\elements\conditions\ElementConditionInterface;
+use craft\elements\db\ElementQueryInterface;
 use craft\helpers\Cp;
 use craft\helpers\ElementHelper;
 use craft\helpers\Html;
@@ -26,6 +27,7 @@ use craft\web\twig\AllowedInSandbox;
 use DateTime;
 
 use Exception;
+use Throwable;
 
 class Submission extends Element
 {
@@ -89,6 +91,16 @@ class Submission extends Element
         return [SetStatus::class];
     }
 
+    protected static function indexElements(ElementQueryInterface $elementQuery, ?string $sourceKey): array
+    {
+        $submissions = parent::indexElements($elementQuery, $sourceKey);
+
+        // Only for a page of an index. Other queries can return every submission, whose reviews could be very large.
+        Workflow::$plugin->getSubmissions()->eagerLoadSubmissions($submissions);
+
+        return $submissions;
+    }
+
     protected static function defineTableAttributes(): array
     {
         return [
@@ -148,6 +160,7 @@ class Submission extends Element
     private ?array $_reviews = null;
     private ?ElementInterface $_owner = null;
     private ?ElementInterface $_draft = null;
+    private ?string $_ownerLabel = null;
 
 
     // Public Methods
@@ -157,9 +170,9 @@ class Submission extends Element
     {
         $this->title = Craft::t('workflow', '[Deleted element]');
 
-        if ($owner = $this->getOwner()) {
+        if ($this->getOwner()) {
             $this->title = Craft::t('workflow', 'Submission for “{title}” on {date}', [
-                'title' => $owner->title,
+                'title' => $this->getOwnerTitle(),
                 'date' => Craft::$app->formatter->asDateTime($this->dateCreated, Locale::LENGTH_SHORT),
             ]);
         }
@@ -237,7 +250,20 @@ class Submission extends Element
     #[AllowedInSandbox]
     public function getOwnerTitle(): string
     {
-        return $this->getOwner()->title ?? '';
+        $owner = $this->getOwner();
+
+        if (!$owner || $owner->title) {
+            return $owner->title ?? '';
+        }
+
+        // Entries without a title still have a name in Craft, such as their section's name for a single
+        try {
+            $this->_ownerLabel = $owner->getUiLabel();
+        } catch (Throwable) {
+            // The label format can fail, or use something that isn't allowed in the Twig sandbox that emails can render in
+        }
+
+        return $this->_ownerLabel ?? '';
     }
 
     #[AllowedInSandbox]
@@ -249,6 +275,15 @@ class Submission extends Element
 
         return Craft::$app->getSites()->getSiteById($this->ownerSiteId)
             ?? Craft::$app->getSites()->getPrimarySite();
+    }
+
+    public function isStatusChange(string $status): bool
+    {
+        // The status comes from the latest review, so a reviewer's approval reads as approved while the submission
+        // still waits for a publisher.
+        $currentStatus = $this->isPending ? Review::STATUS_PENDING : (string)$this->getStatus();
+
+        return $status !== $currentStatus;
     }
 
     public function getDraft(): ?Entry
@@ -301,13 +336,35 @@ class Submission extends Element
         return null;
     }
 
+    /**
+     * Returns this submission for the site it was made on. Submissions exist on all of their entry's sites, but can
+     * only be acted on from that one.
+     */
+    public function getOwnerSiteSubmission(): self
+    {
+        if (!$this->ownerSiteId || $this->ownerSiteId === $this->siteId) {
+            return $this;
+        }
+
+        return self::find()->id($this->id)->siteId($this->ownerSiteId)->status(null)->one() ?? $this;
+    }
+
     public function getReviews(): array
     {
         if (!isset($this->_reviews)) {
-            $this->_reviews = Workflow::$plugin->getReviews()->getReviewsBySubmissionId($this->id);
+            $this->setReviews(Workflow::$plugin->getReviews()->getReviewsBySubmissionId($this->id));
         }
 
         return $this->_reviews;
+    }
+
+    public function setReviews(array $reviews): void
+    {
+        foreach ($reviews as $review) {
+            $review->setSubmission($this);
+        }
+
+        $this->_reviews = $reviews;
     }
 
     public function clearReviews(): void
@@ -478,6 +535,12 @@ class Submission extends Element
 
     // Protected Methods
     // =========================================================================
+
+    protected function defineRules(): array
+    {
+        // The title is made from the entry's title and is never stored, so Craft's limit for stored titles doesn't apply to it.
+        return array_filter(parent::defineRules(), fn(array $rule) => (array)$rule[0] !== ['title']);
+    }
 
     protected function attributeHtml(string $attribute): string
     {

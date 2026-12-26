@@ -3,8 +3,10 @@ namespace verbb\workflow\controllers;
 
 use verbb\workflow\Workflow;
 use verbb\workflow\elements\Submission;
+use verbb\workflow\models\Review;
 
 use Craft;
+use craft\errors\InvalidElementException;
 use craft\web\Controller;
 
 use yii\web\ForbiddenHttpException;
@@ -25,10 +27,18 @@ class SubmissionsController extends Controller
         $currentUser = Craft::$app->getUser()->getIdentity();
 
         if ($submission === null) {
-            $submission = Submission::find()->id($submissionId)->siteId('*')->one();
+            // Its copy for another site can be disabled, depending on the section's default status there
+            $submission = Submission::find()->id($submissionId)->siteId('*')->status(null)->orderBy(['elements_sites.siteId' => SORT_ASC])->one();
 
             if (!$submission) {
                 throw new NotFoundHttpException('Submission not found');
+            }
+
+            // It can only be acted on from the site it was made on, but not everyone can see that site
+            $ownerSiteSubmission = $submission->getOwnerSiteSubmission();
+
+            if ($currentUser && Craft::$app->getElements()->canView($ownerSiteSubmission, $currentUser)) {
+                $submission = $ownerSiteSubmission;
             }
         }
 
@@ -45,6 +55,13 @@ class SubmissionsController extends Controller
             'canEdit' => $canEdit,
         ];
 
+        // Saving can come back here with an error, so show what was entered.
+        $routeParams = Craft::$app->getUrlManager()->getRouteParams();
+
+        foreach (['workflowStatus', 'workflowNotes', 'workflowNotesErrors'] as $param) {
+            $variables[$param] = $routeParams[$param] ?? null;
+        }
+
         $variables['changesCount'] = Workflow::$plugin->getContent()->getContentChangesTotalCount($submission);
 
         return $this->renderTemplate('workflow/submissions/_edit', $variables);
@@ -56,6 +73,7 @@ class SubmissionsController extends Controller
         $this->requirePostRequest();
         $this->requirePermission('workflow-overview');
 
+        $settings = Workflow::$plugin->getSettings();
         $session = Craft::$app->getSession();
         $currentUser = Craft::$app->getUser()->getIdentity();
 
@@ -70,18 +88,43 @@ class SubmissionsController extends Controller
             return null;
         }
 
+        if (!$submission->isStatusChange($status)) {
+            return $this->redirectToPostedUrl($submission);
+        }
+
         if (!$currentUser || !Workflow::$plugin->getSubmissionPermissions()->canChangeStatus($currentUser, $submission, $status)) {
             throw new ForbiddenHttpException('You are not allowed to change this submission status.');
         }
 
-        if ($submission->status === $status) {
-            return $this->redirectToPostedUrl($submission);
+        $workflowNotes = (string)$this->request->getBodyParam('workflowNotes');
+
+        Craft::$app->getUrlManager()->setRouteParams([
+            'workflowNotes' => $workflowNotes,
+        ]);
+
+        if ($status === Review::STATUS_APPROVED && $settings->getPublisherNotesRequired($submission->getOwnerSite()) && !trim($workflowNotes)) {
+            $session->setError(Craft::t('workflow', 'Notes are required'));
+
+            Craft::$app->getUrlManager()->setRouteParams([
+                'workflowStatus' => $status,
+                'workflowNotesErrors' => [Craft::t('workflow', 'Notes are required')],
+            ]);
+
+            return null;
         }
 
         $expectedReviewId = $this->request->getBodyParam('workflowReviewId');
         $expectedReviewId = is_numeric($expectedReviewId) && (int)$expectedReviewId > 0 ? (int)$expectedReviewId : null;
 
-        if (!Workflow::$plugin->getSubmissions()->triggerSubmissionStatus($status, $submission, $expectedReviewId)) {
+        try {
+            $statusChanged = Workflow::$plugin->getSubmissions()->triggerSubmissionStatus($status, $submission, $expectedReviewId);
+        } catch (InvalidElementException $e) {
+            $session->setError($e->getMessage());
+
+            return null;
+        }
+
+        if (!$statusChanged) {
             $session->setError(Craft::t('workflow', 'Unable to change submission status.'));
 
             return null;

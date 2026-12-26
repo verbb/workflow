@@ -52,10 +52,11 @@ class ApproveSubmission extends Action
         }
 
         // We also need to validate notes fields, if required before we save the entry
-        if ($settings->getPublisherNotesRequired($currentSite) && !$workflowNotes) {
+        if ($settings->getPublisherNotesRequired($currentSite) && !trim($workflowNotes)) {
             Craft::$app->getUrlManager()->setRouteParams([
                 'workflowNotesErrors' => [Craft::t('workflow', 'Notes are required')],
             ]);
+            $event->sender->addError('workflowNotes', Craft::t('workflow', 'Notes are required'));
 
             $event->isValid = false;
         }

@@ -137,7 +137,7 @@ The ID of the user as the publisher role, if applicable to the most recent (last
 
 **Type:** `string|null`
 
-The notes of this most recent (last-submitted) [Review](docs:reference/review).
+The notes of this most recent (last-submitted) [Review](docs:reference/review). They're returned HTML-encoded, so print them with `raw`.
 :::
 
 ::: reference

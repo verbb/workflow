@@ -4,8 +4,13 @@ namespace verbb\workflow\services;
 use verbb\workflow\elements\Submission;
 
 use Craft;
+use craft\base\FieldInterface;
 use craft\elements\Entry;
+use craft\fields\ContentBlock;
+use craft\fields\Date;
+use craft\fields\Matrix;
 use craft\helpers\ArrayHelper;
+use craft\helpers\DateTimeHelper;
 
 use yii\base\Component;
 
@@ -14,6 +19,10 @@ use Diff\DiffOp\DiffOpAdd;
 use Diff\DiffOp\DiffOpChange;
 use Diff\DiffOp\DiffOpRemove;
 use Diff\DiffOp\Diff\Diff;
+
+use DateTime;
+use DateTimeInterface;
+use DateTimeZone;
 
 class Content extends Component
 {
@@ -39,9 +48,16 @@ class Content extends Component
                 $oldData = $nextReview->data ?? [];
                 $newData = $review->data ?? [];
                 unset($oldData['draftId'], $newData['draftId'], $oldData['reviewerGroupUid'], $newData['reviewerGroupUid']);
+                $oldData = $this->_getComparableData($oldData);
+                $newData = $this->_getComparableData($newData);
                 $diff = $differ->doDiff($oldData, $newData);
+                $counts = $this->_convertDiffToCount($diff);
 
-                $content[] = $this->_convertDiffToCount($diff);
+                if ($reordered = $this->_getReorderedFields($oldData, $newData, $diff)) {
+                    $counts['change'] = ($counts['change'] ?? 0) + count($reordered);
+                }
+
+                $content[] = $counts;
             }
         }
 
@@ -54,7 +70,10 @@ class Content extends Component
     {
         unset($oldArray['draftId'], $newArray['draftId'], $oldArray['reviewerGroupUid'], $newArray['reviewerGroupUid']);
         $differ = new MapDiffer(true);
+        $oldArray = $this->_getComparableData($oldArray);
+        $newArray = $this->_getComparableData($newArray);
         $diff = $differ->doDiff($oldArray, $newArray);
+        $reordered = $this->_getReorderedFields($oldArray, $newArray, $diff);
 
         // Simply complex fields like Table, Element, Matrix, etc to just show the top-level change
         $diff = $this->_convertDiffToArray($diff);
@@ -67,7 +86,14 @@ class Content extends Component
                 $diffChange['type'] = 'change';
 
                 $diff['fields'][$fieldKey] = $diffChange;
+            } elseif (!is_string($field['type'] ?? null)) {
+                // Fields like Link and Content Block store named values, so there's no first item to use
+                $diff['fields'][$fieldKey] = ['type' => 'change'];
             }
+        }
+
+        foreach ($reordered as $fieldKey) {
+            $diff['fields'][$fieldKey] = ['type' => 'change'];
         }
 
         return $diff;
@@ -103,9 +129,128 @@ class Content extends Component
         return $revisionData;
     }
 
+    public function getAppliedRevisionData(Entry $entry): array
+    {
+        $revisionData = $this->getRevisionData($entry);
+        $contentBlocks = array_filter($entry->getFieldLayout()?->getCustomFields() ?? [], fn($field) => $field instanceof ContentBlock);
+
+        if (!$contentBlocks || !$entry->duplicateOf) {
+            return $revisionData;
+        }
+
+        // Craft moves a draft's Content Block content across after the entry is saved, so it's still only on the draft
+        $draft = Entry::find()->id($entry->duplicateOf->id)->siteId($entry->siteId)->drafts(null)->provisionalDrafts(null)->status(null)->one();
+
+        if (!$draft) {
+            return $revisionData;
+        }
+
+        $draftFields = $this->getRevisionData($draft)['fields'];
+
+        foreach ($contentBlocks as $field) {
+            $fieldKey = $field->handle . ':' . $field->id;
+
+            if (isset($draftFields[$fieldKey])) {
+                $revisionData['fields'][$fieldKey] = $draftFields[$fieldKey];
+            }
+        }
+
+        return $revisionData;
+    }
+
 
     // Private Methods
     // =========================================================================
+
+    private function _getReorderedFields(array $oldData, array $newData, array $diff): array
+    {
+        $oldFields = $oldData['fields'] ?? [];
+        $newFields = $newData['fields'] ?? [];
+        $changedFields = isset($diff['fields']) ? $diff['fields']->getOperations() : [];
+        $reordered = [];
+
+        // The differ ignores the order of nested entries, relations and table rows
+        foreach (array_intersect_key($newFields, $oldFields) as $fieldKey => $newValue) {
+            if (!isset($changedFields[$fieldKey]) && $this->_isReordered($oldFields[$fieldKey], $newValue)) {
+                $reordered[] = $fieldKey;
+            }
+        }
+
+        return $reordered;
+    }
+
+    private function _isReordered(mixed $oldValue, mixed $newValue): bool
+    {
+        if (!is_array($oldValue) || !is_array($newValue)) {
+            return false;
+        }
+
+        $isNamed = (bool)array_filter(array_keys($oldValue + $newValue), 'is_string');
+
+        // The differ found no other difference, so items that don't line up have moved
+        if (!$isNamed) {
+            return array_values($oldValue) !== array_values($newValue);
+        }
+
+        // Named values have no order of their own, but can hold values that do
+        foreach (array_intersect_key($newValue, $oldValue) as $key => $value) {
+            if ($this->_isReordered($oldValue[$key], $value)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function _getComparableData(array $data): array
+    {
+        foreach ($data['fields'] ?? [] as $fieldKey => $value) {
+            // Fields are stored by their handle and ID
+            $field = Craft::$app->getFields()->getFieldById((int)(explode(':', $fieldKey)[1] ?? 0));
+            $data['fields'][$fieldKey] = $this->_getComparableValue($value, $field);
+        }
+
+        return $data;
+    }
+
+    private function _getComparableValue(mixed $value, ?FieldInterface $field = null): mixed
+    {
+        // Someone chose the time zone for these, so a different one is a change
+        if ($field instanceof Date && $field->showTimeZone) {
+            return $value;
+        }
+
+        if ($field instanceof Matrix && is_array($value)) {
+            foreach ($value as $entryId => $entry) {
+                $entryType = ArrayHelper::firstWhere($field->getEntryTypes(), 'handle', $entry['type'] ?? null);
+
+                foreach ($entry['fields'] ?? [] as $handle => $nestedValue) {
+                    $value[$entryId]['fields'][$handle] = $this->_getComparableValue($nestedValue, $entryType?->getFieldLayout()->getFieldByHandle($handle));
+                }
+            }
+
+            return $value;
+        }
+
+        if ($field instanceof ContentBlock && isset($value['fields'])) {
+            foreach ($value['fields'] as $handle => $nestedValue) {
+                $value['fields'][$handle] = $this->_getComparableValue($nestedValue, $field->getFieldLayout()->getFieldByHandle($handle));
+            }
+
+            return $value;
+        }
+
+        if (is_array($value)) {
+            return array_map(fn(mixed $item): mixed => $this->_getComparableValue($item), $value);
+        }
+
+        // Dates are stored in the time zone of whoever saved the review, so the same date can look different
+        if (DateTimeHelper::isIso8601($value) && $date = DateTime::createFromFormat(DateTimeInterface::ATOM, $value)) {
+            return $date->setTimezone(new DateTimeZone(Craft::$app->getTimeZone()))->format(DateTimeInterface::ATOM);
+        }
+
+        return $value;
+    }
 
     private function _convertDiffToArray(array $array)
     {
@@ -175,7 +320,7 @@ class Content extends Component
         $sum = 0;
 
         foreach ($arr as $child) {
-            $sum += is_array($child) ? $this->_arrayMultisum($child) : 1;
+            $sum += is_array($child) ? $this->_arrayMultisum($child) : $child;
         }
 
         return $sum;

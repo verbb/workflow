@@ -173,7 +173,10 @@ class Actions extends Component
                 continue;
             }
 
-            $items[] = $action->getMenuItem($element, $submission, $review);
+            // An action can leave itself out of the menu
+            if ($item = $action->getMenuItem($element, $submission, $review)) {
+                $items[] = $item;
+            }
         }
 
         return $items;

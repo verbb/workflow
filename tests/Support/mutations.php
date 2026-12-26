@@ -24,7 +24,7 @@ if (isset($input['mutatePermissions'])) {
         $permissions = $app->getUserPermissions()->getPermissionsByGroupId($group->id);
         $out['restorePermissions'][$handle] = ['set' => $permissions];
         if (isset($changes['remove'])) {
-            $permissions = array_values(array_filter($permissions, fn($permission) => !in_array(strtolower(explode(':', $permission)[0]), array_map('strtolower', $changes['remove']))));
+            $permissions = array_values(array_filter($permissions, fn($permission) => !array_intersect([strtolower($permission), strtolower(explode(':', $permission)[0])], array_map('strtolower', $changes['remove']))));
         } else {
             $permissions = $changes['set'];
         }

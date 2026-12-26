@@ -28,6 +28,8 @@ Event::on(Submission::class, Submission::EVENT_BEFORE_SAVE, function(ModelEvent 
 
 The event that is triggered after a submission is saved.
 
+A submission's status comes from its latest review, which is saved after the submission itself, so `$submission->status` is still the previous one here. A reviewer's approval doesn't save the submission, so this event isn't triggered for it. Use `$submission->isPending` and `$submission->isComplete`, or the [`afterSaveReview`](#the-aftersavereview-event) event when you need the new status.
+
 ```php
 use Craft;
 use craft\events\ModelEvent;
@@ -37,7 +39,14 @@ use yii\base\Event;
 Event::on(Submission::class, Submission::EVENT_AFTER_SAVE, function(ModelEvent $event) {
     $submission = $event->sender;
 
-    Craft::info("Submission {$submission->id} is now {$submission->status}.", __METHOD__);
+    // Submissions are saved once for each site
+    if ($submission->propagating) {
+        return;
+    }
+
+    $state = $submission->isPending ? 'waiting for approval' : ($submission->isComplete ? 'complete' : 'back with its editor');
+
+    Craft::info("Submission {$submission->id} is now {$state}.", __METHOD__);
 });
 ```
 

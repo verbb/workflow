@@ -34,6 +34,23 @@ it('combines editor reviewer and publisher filters', function() {
     expect($query->ids())->toBe([$fixture['submission']['id']]);
 });
 
+it('finds a submission on the site it was made on', function() {
+    $fixture = workflowSubmission('draft', 1);
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $primary = Submission::find()->id($fixture['submission']['id'])->siteId($f['sites'][0])->status(null)->one();
+    expect($primary->getOwnerSiteSubmission()->siteId)->toBe($f['sites'][1]);
+    expect($primary->getOwnerSiteSubmission()->id)->toBe($primary->id);
+});
+
+it('lists each submission once in the widget for all sites', function() {
+    $fixture = workflowSubmission('draft');
+    $id = $fixture['submission']['id'];
+    expect((int)Submission::find()->id($id)->siteId('*')->status(null)->count())->toBe(2);
+    Craft::$app->getUser()->setIdentity(craft\elements\User::find()->admin()->one());
+    $widget = new verbb\workflow\widgets\Submissions(['siteId' => '*', 'limit' => 1000]);
+    expect(preg_match_all("~submissions/edit/{$id}\\b~", $widget->getBodyHtml()))->toBe(1);
+});
+
 it('keeps template query criteria consistent with element queries', function() {
     $fixture = workflowSubmission('draft');
     $variable = new verbb\workflow\variables\WorkflowVariable();
@@ -136,3 +153,72 @@ it('filters submissions last reviewed by a reviewer, including from rules saved 
         }
     }
 });
+
+function workflowQueries(callable $run): array
+{
+    $db = Craft::$app->getDb();
+    $profiling = $db->enableProfiling;
+    $db->enableProfiling = true;
+    $logger = Craft::getLogger();
+    $logger->flushInterval = PHP_INT_MAX;
+    $before = count($logger->messages);
+    $run();
+    $messages = array_filter(array_slice($logger->messages, $before), fn($message) => $message[1] === yii\log\Logger::LEVEL_PROFILE_BEGIN && str_starts_with($message[2], 'yii\db\Command'));
+    $db->enableProfiling = $profiling;
+    return array_column($messages, 0);
+}
+
+it('loads the reviews, users and drafts for an index of submissions together', function() {
+    $ids = array_map(fn() => workflowSubmission('draft')['submission']['id'], range(1, 3));
+    $query = verbb\workflow\elements\Submission::find()->id($ids)->status(null);
+    $submissions = Closure::bind(fn() => static::indexElements($query, '*'), null, verbb\workflow\elements\Submission::class)();
+    expect($submissions)->toHaveCount(3);
+
+    $queries = workflowQueries(function() use ($submissions) {
+        foreach ($submissions as $submission) {
+            expect($submission->getStatus())->toBe('pending');
+            expect($submission->getEditor()?->username)->toBe('editor');
+            expect($submission->getReviewableEntry()?->getIsDraft())->toBeTrue();
+
+            foreach ($submission->getReviews() as $review) {
+                $review->getUser();
+                $review->hasChanges();
+            }
+        }
+    });
+    expect($queries)->toBeEmpty();
+});
+
+it('loads the reviews for the entry sidebar once', function() {
+    // An entry's sidebar shows every submission it has had
+    $fixture = workflowSubmission('draft');
+    workflowAssertSuccess(workflowApprove($fixture));
+    $entry = craft\elements\Entry::find()->id($fixture['target']['canonicalId'])->siteId($fixture['target']['siteId'])->status(null)->one();
+    $view = Craft::$app->getView();
+    $mode = $view->getTemplateMode();
+    $user = Craft::$app->getUser();
+    $identity = $user->getIdentity();
+    $view->setTemplateMode(craft\web\View::TEMPLATE_MODE_CP);
+    $user->setIdentity(craft\elements\User::find()->admin()->one());
+    $html = null;
+
+    try {
+        $queries = workflowQueries(function() use ($entry, &$html) {
+            $html = Closure::bind(fn() => $this->_renderEntrySidebarPanel($entry, 'publisher-pane'), verbb\workflow\Workflow::$plugin->getService(), verbb\workflow\services\Service::class)();
+        });
+    } finally {
+        $view->setTemplateMode($mode);
+        $user->setIdentity($identity);
+    }
+
+    expect($html)->toContain('Approved');
+    expect(array_filter($queries, fn(string $sql) => str_contains($sql, '`data`') && str_contains($sql, 'FROM `workflow_reviews`')))->toHaveCount(1);
+});
+
+it('checks for submissions when ordering by the last review date', function(string|array $orderBy) {
+    $id = workflowSubmission('draft')['submission']['id'];
+    $query = fn() => verbb\workflow\elements\Submission::find()->id($id)->status(null)->orderBy($orderBy);
+    expect($query()->exists())->toBeTrue();
+    expect($query()->isComplete(true)->exists())->toBeFalse();
+    expect($query()->one()?->id)->toBe($id);
+})->with(['lastReviewDate desc', [['lastReviewDate' => SORT_DESC]]]);

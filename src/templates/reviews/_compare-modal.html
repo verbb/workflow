@@ -4,7 +4,10 @@
     {% set fieldLayout = entry.getFieldLayout() %}
 
     {% if fieldLayout %}
-        {% set form = fieldLayout.createForm(entry, true) %}
+        {# The script marks fields under the newer review's namespace, as on the compare page #}
+        {% set form = fieldLayout.createForm(entry, true, {
+            namespace: 'worklow-compare-2',
+        }) %}
 
         <div class="workflow-compare-review-content" data-review-new>
             {% include 'workflow/reviews/_includes/_review' %}

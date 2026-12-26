@@ -33,6 +33,36 @@ if ($input['requireNotes'] ?? false) {
 $out = ['mail' => [], 'context' => $input['context'] ?? []];
 require __DIR__ . '/configure.php';
 
+if ($input['createAnswersWithPage'] ?? false) {
+    // What Craft does when it needs to ask for a site, without the third site that takes.
+    yii\base\Event::on(craft\controllers\EntriesController::class, craft\web\Controller::EVENT_BEFORE_ACTION, function($event) use ($app) {
+        $event->isValid = false;
+        $app->getResponse()->format = craft\web\TemplateResponseFormatter::FORMAT;
+    });
+}
+
+if ($input['cancelCreate'] ?? false) {
+    // Craft can answer without an entry, such as when it asks which site to use.
+    yii\base\Event::on(craft\controllers\EntriesController::class, craft\web\Controller::EVENT_BEFORE_ACTION, function($event) {
+        $event->isValid = false;
+    });
+}
+
+if (isset($input['saveOther'])) {
+    // A site's own code that updates another entry whenever one is saved. Modules add their handlers before plugins do.
+    $isBefore = $input['saveOtherBefore'] ?? false;
+    yii\base\Event::on(craft\elements\Entry::class, $isBefore ? craft\elements\Entry::EVENT_BEFORE_SAVE : craft\elements\Entry::EVENT_AFTER_SAVE, function($event) use ($app, $input, &$out) {
+        if ($event->sender->id === $input['saveOther']['elementId'] || $event->sender->propagating || $event->sender->getIsRevision() || $event->sender->fieldId || isset($out['otherSaved'])) {
+            return;
+        }
+        $out['otherSaved'] = false;
+        $other = craft\elements\Entry::find()->id($input['saveOther']['elementId'])->siteId($event->sender->siteId)->status(null)->one();
+        $other->setFieldValue('summary', $input['saveOtherSummary'] ?? 'Updated by the site');
+        $other->setScenario(craft\elements\Entry::SCENARIO_LIVE);
+        $out['otherSaved'] = $app->getElements()->saveElement($other);
+    }, append: !$isBefore);
+}
+
 try {
     $target = $input['target'] ?? null;
     require __DIR__ . '/mutations.php';
@@ -71,6 +101,8 @@ try {
         $entry->setAuthorIds([$author]);
         $entry->setFieldValue('summary', 'Original summary');
         $entry->setFieldValue('localizedSummary', 'Original localized content');
+
+        $entry->setFieldValue('contactEmail', $context['contactEmail'] ?? null);
 
         if (!$app->getElements()->saveElement($entry)) {
             throw new RuntimeException(json_encode($entry->getErrors()));
@@ -132,6 +164,23 @@ try {
             if (!$app->getElements()->saveElement($entry)) {
                 throw new RuntimeException(json_encode($entry->getErrors()));
             }
+        } elseif ($input['alter'] === 'resaveDraft') {
+            // What Craft's queue jobs do, as whoever happens to be running the queue.
+            if ($input['queue']) {
+                $app->controller = new craft\controllers\QueueController('queue', $app);
+            }
+            $entry->setScenario(craft\base\Element::SCENARIO_ESSENTIALS);
+            $entry->resaving = true;
+            $entry->setFieldValue('summary', 'Replaced by Craft');
+            $out['resaved'] = $app->getElements()->saveElement($entry);
+
+        } elseif ($input['alter'] === 'applyInvalid') {
+            $entry->setFieldValue('summary', '');
+            try {
+                $app->getDrafts()->applyDraft($entry);
+            } finally {
+                $out['outdated'] = craft\helpers\ElementHelper::isOutdated($entry);
+            }
         } elseif ($input['alter'] === 'deleteDraft') {
             if (!$app->getElements()->deleteElement($entry, true)) {
                 throw new RuntimeException('Cannot delete draft fixture.');
@@ -163,6 +212,35 @@ try {
         }
     }
 
+    if ($input['submitNewTwice'] ?? false) {
+        // A site's own form handler that makes a new entry again after the first one fails.
+        $request->setBodyParams(['workflow-action' => 'save-submission']);
+        foreach (['', 'Second try'] as $summary) {
+            $entry = new craft\elements\Entry(['sectionId' => $f['sectionId'], 'typeId' => $f['typeId'], 'siteId' => $siteId, 'title' => 'Tried twice', 'enabled' => false]);
+            $entry->setAuthorIds([$user->id]);
+            $entry->setFieldValue('summary', $summary);
+            $out['newSaved'][] = $app->getElements()->saveElement($entry);
+        }
+        $target = ['elementId' => $entry->id, 'canonicalId' => $entry->id, 'draftId' => null, 'siteId' => $siteId];
+    }
+    if (isset($input['submitReplyTo'])) {
+        // A site's own form for an entry about another one, which it posts the ID of.
+        $app->controller = new class('replies', $app) extends craft\web\Controller {};
+        $request->setBodyParams(['workflow-action' => 'save-submission', 'entryId' => $input['submitReplyTo']]);
+        if ($input['updateFirst'] ?? false) {
+            $other = craft\elements\Entry::find()->id($input['submitReplyTo'])->siteId($siteId)->status(null)->one();
+            $other->setFieldValue('summary', '');
+            $out['updatedFirst'] = $app->getElements()->saveElement($other);
+        }
+        $entry = new craft\elements\Entry(['sectionId' => $f['sectionId'], 'typeId' => $f['typeId'], 'siteId' => $siteId, 'title' => 'Reply', 'enabled' => false]);
+        $entry->setAuthorIds([$user->id]);
+        $entry->setFieldValue('summary', 'Reply');
+        if (!$app->getElements()->saveElement($entry)) {
+            throw new RuntimeException(json_encode($entry->getErrors()));
+        }
+        $target = ['elementId' => $entry->id, 'canonicalId' => $entry->id, 'draftId' => null, 'siteId' => $siteId];
+    }
+
     if (isset($input['mcp'])) {
         require __DIR__ . '/mcp.php';
     }
@@ -184,7 +262,13 @@ try {
             $body += ['elementType' => craft\elements\Entry::class, 'elementId' => $target['canonicalId'], 'draftId' => $target['draftId'], 'siteId' => $siteId];
         }
 
-        $request->setBodyParams($body);
+        if (isset($input['namespace'])) {
+            // Craft reads the form from under this name
+            $request->getHeaders()->set('X-Craft-Namespace', $input['namespace']);
+            $namespaced = [];
+            craft\helpers\ArrayHelper::setValue($namespaced, rtrim(preg_replace('/[\[\]]+/', '.', $input['namespace']), '.'), $body);
+        }
+        $request->setBodyParams($namespaced ?? $body);
 
         if (isset($input['barrier'])) {
             $directory = $input['barrier']['directory'];
@@ -220,11 +304,22 @@ try {
             $out['html'] = $response->data['html'];
         }
 
+        if (is_array($response?->data) && isset($response->data['actions'])) {
+            $out['actions'] = $response->data['actions'];
+        }
+
         $out['httpStatus'] = $response?->statusCode;
         $out['redirect'] = $response?->getHeaders()->get('location');
 
         if (is_string($response?->data)) {
             $out['html'] = $response->data;
+        }
+
+        if ($input['reopenSubmission'] ?? false) {
+            // Craft shows the page again in the same request when saving returns nothing.
+            $page = $app->runAction('workflow/submissions/edit', ['submissionId' => $input['body']['submissionId']]);
+            (new craft\web\TemplateResponseFormatter())->format($page);
+            $out['page'] = $page->content;
         }
 
         if ($input['followResponse'] ?? false) {
@@ -252,7 +347,14 @@ try {
         }
     }
 } catch (Throwable $e) {
+    $out['responseFormat'] = $app->getResponse()->format;
     $out['exception'] = ['class' => get_class($e), 'message' => $e->getMessage()];
+    if (isset($input['saveAfterFailure'])) {
+        // A site's own code that logs a failed form to another entry
+        $other = craft\elements\Entry::find()->id($input['saveAfterFailure']['elementId'])->siteId($siteId)->status(null)->one();
+        $other->setFieldValue('summary', 'Form failed');
+        $out['savedAfterFailure'] = $app->getElements()->saveElement($other);
+    }
 }
 
 if ($target) {
@@ -280,6 +382,10 @@ if ($target) {
 
     $canonical = craft\elements\Entry::find()->id($target['canonicalId'])->siteId($target['siteId'])->status(null)->one();
 
+    if ($input['inspectSidebar'] ?? false) {
+        $out['sidebar'] = $entry->getSidebarHtml(false);
+    }
+
     if ($input['inspectForms'] ?? false) {
         // Record whether Workflow made each edit form static, after its own form handler has run.
         $formStatic = null;
@@ -292,6 +398,21 @@ if ($target) {
             $element?->getFieldLayout()->createForm($element);
             $out['formStatic'][$key] = $formStatic;
         }
+    }
+
+    if ($input['inspectBlockForms'] ?? false) {
+        // Craft builds a form for each inline block after it starts on the entry's own.
+        $canonical->getFieldLayout()->createForm($canonical);
+        $queries = 0;
+        yii\base\Event::on(verbb\workflow\elements\db\SubmissionQuery::class, craft\elements\db\ElementQuery::EVENT_BEFORE_PREPARE, function() use (&$queries) {
+            $queries++;
+        });
+        $blocks = $canonical->getFieldValue('body')->all();
+        $out['blockForms'] = count($blocks);
+        foreach ($blocks as $block) {
+            $block->getFieldLayout()->createForm($block);
+        }
+        $out['blockSubmissionQueries'] = $queries;
     }
 
     $out['canonical'] = $canonical ? ['id' => $canonical->id, 'title' => $canonical->title, 'enabled' => $canonical->enabled, 'enabledForSite' => $canonical->enabledForSite, 'summary' => $canonical->getFieldValue('summary'), 'status' => $canonical->getStatus()] : null;

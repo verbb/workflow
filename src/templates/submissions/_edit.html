@@ -106,12 +106,15 @@
 
                         {% set previousReview = reviews[loop.index] ?? null %}
 
-                        {% if (not loop.last and previousReview) or canEdit %}
+                        {# There's nothing to show the content on once the entry has been deleted #}
+                        {% set canCompare = previousReview and (submission.getOwner() or (review.getElement() and previousReview.getElement())) %}
+
+                        {% if canCompare or canEdit %}
                             <button type="button" class="btn menubtn" data-icon="settings" aria-label="{{ 'Actions' | t('app') }}"></button>
                             
                             <div class="menu">
                                 <ul>
-                                    {% if not loop.last and previousReview %}
+                                    {% if canCompare %}
                                         <li><a href="{{ cpUrl('workflow/reviews/compare/' ~ review.id ~ ':' ~ previousReview.id) }}">{{ 'Compare' | t('app') }}</a></li>
                                     {% endif %}
 
@@ -161,23 +164,26 @@
         </div>
     </div>
 
+    {# A reviewer's approval leaves the submission pending for whoever is next. Keep what was chosen when the page comes back with an error. #}
+    {% set currentStatus = workflowStatus ?? (submission.isPending ? 'pending' : submission.status) %}
+
     {{ forms.hidden({
         id: 'status',
         name: 'status',
-        value: submission.status,
+        value: currentStatus,
     }) }}
 
     {% set statusField %}
         <div>
             <a id="status-menu-btn" class="btn menubtn" href="javascript:;">
-                <span class="status {{ submission.status }}"></span>{{ submission.status | title | t('workflow') }}
+                <span class="status {{ currentStatus }}"></span>{{ currentStatus | title | t('workflow') }}
             </a>
 
             <div class="menu" id="status-menu-select">
                 <ul class="padded">
                     {% for statusValue, statusLabel in submission.getUserStatuses(currentUser, submission.site) %}
                         <li>
-                            <a data-value="{{ statusValue }}" data-label="{{ statusLabel }}" {% if submission.status == statusValue %}class="sel"{% endif %} href="javascript:;">
+                            <a data-value="{{ statusValue }}" data-label="{{ statusLabel }}" {% if currentStatus == statusValue %}class="sel"{% endif %} href="javascript:;">
                                 <span class="status {{ statusValue }}"></span>{{ statusLabel }}
                             </a>
                         </li>
@@ -190,6 +196,20 @@
     {{ forms.field({
         label: 'Status' | t('app'),
     }, statusField) }}
+
+    {% if canEdit and submission.isPending %}
+        {% set notesRequired = settings.getPublisherNotesRequired(submission.getOwnerSite()) %}
+
+        {{ forms.textareaField({
+            label: 'Notes' | t('workflow'),
+            instructions: notesRequired ? 'Saved when the status changes. Required when approving.' | t('workflow') : 'Saved when the status changes.' | t('workflow'),
+            id: 'workflowNotes',
+            name: 'workflowNotes',
+            value: workflowNotes ?? null,
+            rows: 2,
+            errors: workflowNotesErrors ?? null,
+        }) }}
+    {% endif %}
 </div>
 
 {% if not isNew %}

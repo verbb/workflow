@@ -37,6 +37,8 @@ class Settings extends Model
     // Deprecated
     public mixed $selectedPublishers = '*';
 
+    private array $_publisherUserGroups = [];
+
 
     // Public Methods
     // =========================================================================
@@ -101,7 +103,8 @@ class Settings extends Model
         $groupUid = $this->publisherUserGroup[$site->uid] ?? null;
 
         if ($groupUid) {
-            return Craft::$app->getUserGroups()->getGroupByUid($groupUid);
+            // This is checked for every submission in an index
+            return $this->_publisherUserGroups[$groupUid] ??= Craft::$app->getUserGroups()->getGroupByUid($groupUid);
         }
 
         return null;

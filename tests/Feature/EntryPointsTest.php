@@ -40,10 +40,40 @@ it('does not accept anonymous approvals', function() {
     expect($result['canonical'])->toBe($fixture['canonical']);
 });
 
+it('asks for required notes on the submission page and index', function() {
+    $fixture = workflowSubmission('draft');
+    $context = ['publisherNotesRequired' => true];
+    $page = workflowRequest(['route' => 'workflow/submissions/edit', 'params' => ['submissionId' => $fixture['submission']['id']], 'context' => $context, 'json' => false, 'renderResponse' => true]);
+    expect($page['html'])->toContain('name="workflowNotes"');
+    $missing = workflowStatus($fixture, overrides: ['context' => $context, 'body' => ['workflowNotes' => ''], 'reopenSubmission' => true]);
+    expect($missing['exception'] ?? null)->toBeNull();
+    expect($missing['submission']['reviewCount'])->toBe(1);
+    // The page that comes back has to keep the chosen status, or saving it again does nothing.
+    expect($missing['page'])->toContain('Notes are required');
+    expect($missing['page'])->toMatch('/name="status" value="approved"/');
+    $bulk = workflowBulk([$fixture], 'approved', context: $context);
+    expect($bulk['response']['message'])->toBe('Notes are required to approve. Open each submission to add them.');
+    expect(workflowInspect($fixture)['submission']['reviewCount'])->toBe(1);
+    $approved = workflowStatus($fixture, overrides: ['context' => $context]);
+    workflowAssertSuccess($approved);
+    expect($approved['submission']['complete'])->toBeTrue();
+});
+
 it('requires editor notes when creating submissions', function() {
     $result = workflowRequest(['route' => 'workflow/elements/save-entry', 'cp' => false, 'user' => 'editor', 'context' => ['editorNotesRequired' => true], 'body' => ['workflow-action' => 'save-submission', 'workflowNotes' => '']]);
     expect($result['exception'] ?? $result['error'])->not->toBeNull();
     expect($result['submission'] ?? null)->toBeNull();
+});
+
+it('uses the notes setting of the entry site rather than the current site', function() {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    // Notes are only required on the primary site, which is always the current one in the control panel.
+    $context = ['editorNotesRequired' => true];
+    foreach ([0 => false, 1 => true] as $site => $allowed) {
+        $fixture = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor', 'siteId' => $f['sites'][$site]]);
+        $result = workflowRequest(['route' => 'elements/save-draft', 'target' => $fixture['target'], 'siteId' => $f['sites'][$site], 'currentSiteId' => $f['sites'][0], 'user' => 'editor', 'context' => $context, 'body' => ['workflow-action' => 'save-submission', 'workflowNotes' => '']]);
+        expect(isset($result['submission']))->toBe($allowed);
+    }
 });
 
 it('refuses new submissions in disabled sections', function() {
@@ -67,6 +97,20 @@ it('reports failure when every bulk item is unauthorized', function() {
     $result = workflowBulk([$fixture], 'approved', 'outsider');
     expect($result['response']['success'] ?? false)->toBeFalse();
     expect(workflowInspect($fixture)['submission']['reviewCount'])->toBe(1);
+});
+
+it('carries on with a bulk approval after one submission fails validation', function() {
+    // The index returns the newest first, so the invalid submission comes between the other two.
+    $last = workflowSubmission('draft');
+    $invalid = workflowSubmission('draft');
+    $first = workflowSubmission('draft');
+    workflowAssertSuccess(workflowRequest(['target' => $invalid['target'], 'siteId' => $invalid['target']['siteId'], 'alter' => 'invalid']));
+    $result = workflowBulk([$last, $invalid, $first], 'approved');
+    expect($result['exception'] ?? null)->toBeNull();
+    expect($result['response']['message'])->toBe('Status updated, with some failures due to validation errors.');
+    expect(workflowInspect($invalid)['submission']['pending'])->toBeTrue();
+    expect(workflowInspect($first)['submission']['complete'])->toBeTrue();
+    expect(workflowInspect($last)['submission']['complete'])->toBeTrue();
 });
 
 it('rejects unsupported bulk statuses', function() {
@@ -117,3 +161,120 @@ it('publishes a draft that isn’t awaiting approval through any site', function
     workflowAssertSuccess($result);
     expect($result['canonical']['summary'])->toBe('Revised summary');
 });
+
+it('offers bulk statuses for the site the index is showing', function(int $site, bool $offered) {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $result = workflowRequest(['route' => 'element-indexes/get-elements', 'user' => 'secondaryPublisher', 'currentSiteId' => $f['sites'][0], 'context' => ['separateSitePublisher' => true], 'body' => ['elementType' => verbb\workflow\elements\Submission::class, 'source' => '*', 'context' => 'index', 'viewState' => ['mode' => 'table', 'static' => false], 'criteria' => ['siteId' => $f['sites'][$site], 'status' => null]]]);
+    expect($result['exception'] ?? null)->toBeNull();
+    $trigger = array_values(array_filter($result['actions'], fn($action) => $action['type'] === verbb\workflow\elements\actions\SetStatus::class))[0]['trigger'];
+    expect(str_contains($trigger, 'data-value="approved"'))->toBe($offered);
+})->with([[1, true], [0, false]]);
+
+it('leaves other entries saved in the same request out of the action', function() {
+    $other = workflowRequest(['fixture' => 'canonical', 'user' => 'publisher'])['target'];
+    $draft = workflowRequest(['fixture' => 'draft', 'author' => 'selfPublisher', 'user' => 'selfPublisher']);
+    $submitted = workflowRequest(['route' => 'elements/save-draft', 'target' => $draft['target'], 'siteId' => $draft['target']['siteId'], 'user' => 'selfPublisher', 'saveOther' => $other, 'body' => ['workflow-action' => 'save-submission']]);
+    workflowAssertSuccess($submitted);
+    expect($submitted['otherSaved'])->toBeTrue();
+    expect($submitted['submission']['status'])->toBe('pending');
+    expect(verbb\workflow\elements\Submission::find()->ownerId($other['elementId'])->siteId('*')->status(null)->exists())->toBeFalse();
+
+    $approved = workflowApprove($submitted, overrides: ['saveOther' => $other]);
+    workflowAssertSuccess($approved);
+    expect($approved['otherSaved'])->toBeTrue();
+    expect($approved['submission']['complete'])->toBeTrue();
+    expect($approved['canonical']['summary'])->toBe('Revised summary');
+});
+
+it('still submits and rejects an entry when another one is saved before it', function() {
+    $other = workflowRequest(['fixture' => 'canonical', 'user' => 'publisher'])['target'];
+    $draft = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor']);
+    $before = ['saveOther' => $other, 'saveOtherBefore' => true];
+    $submitted = workflowRequest(['route' => 'elements/save-draft', 'target' => $draft['target'], 'siteId' => $draft['target']['siteId'], 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission']] + $before);
+    workflowAssertSuccess($submitted);
+    expect($submitted['submission']['status'])->toBe('pending');
+    $rejected = workflowAction($submitted, 'reject-submission', overrides: $before);
+    workflowAssertSuccess($rejected);
+    expect($rejected['submission']['status'])->toBe('rejected');
+});
+
+it('submits the posted entry when another one cannot be saved before it', function() {
+    $other = workflowRequest(['fixture' => 'canonical', 'user' => 'publisher'])['target'];
+    $draft = workflowRequest(['fixture' => 'draft', 'author' => 'selfPublisher', 'user' => 'selfPublisher']);
+    $submitted = workflowRequest(['route' => 'elements/save-draft', 'target' => $draft['target'], 'siteId' => $draft['target']['siteId'], 'user' => 'selfPublisher', 'saveOther' => $other, 'saveOtherBefore' => true, 'saveOtherSummary' => '', 'body' => ['workflow-action' => 'save-submission']]);
+    workflowAssertSuccess($submitted);
+    expect($submitted['otherSaved'])->toBeFalse();
+    expect($submitted['submission']['status'])->toBe('pending');
+});
+
+it('submits the posted draft when its live entry is saved in the same request', function(bool $before) {
+    $draft = workflowRequest(['fixture' => 'draft', 'author' => 'selfPublisher', 'user' => 'selfPublisher']);
+    $live = ['elementId' => $draft['target']['canonicalId']];
+    $submitted = workflowRequest(['route' => 'elements/save-draft', 'target' => $draft['target'], 'siteId' => $draft['target']['siteId'], 'user' => 'selfPublisher', 'saveOther' => $live, 'saveOtherBefore' => $before, 'body' => ['workflow-action' => 'save-submission']]);
+    workflowAssertSuccess($submitted);
+    expect($submitted['otherSaved'])->toBeTrue();
+    $submissions = verbb\workflow\elements\Submission::find()->ownerId($live['elementId'])->siteId($draft['target']['siteId'])->status(null);
+    expect((int)(clone $submissions)->count())->toBe(1);
+    expect($submissions->ownerDraftId($draft['target']['draftId'])->exists())->toBeTrue();
+})->with(['before the draft' => true, 'after the draft' => false]);
+
+it('refuses an action on a draft that someone else has already dealt with', function(string $action, string $user, string $how) {
+    $fixture = workflowSubmission('draft');
+    if ($how === 'deleted') {
+        workflowAssertSuccess(workflowRequest(['target' => $fixture['target'], 'alter' => 'deleteDraft']));
+    } elseif ($how === 'deleted for its site') {
+        // Craft only leaves it this way in sections where people choose the sites
+        craft\helpers\Db::delete('{{%elements_sites}}', ['elementId' => $fixture['target']['elementId'], 'siteId' => $fixture['target']['siteId']]);
+    } else {
+        workflowAssertSuccess(workflowApprove($fixture));
+    }
+    $drafts = fn() => craft\elements\Entry::find()->draftOf($fixture['target']['canonicalId'])->provisionalDrafts(null)->siteId('*')->unique()->status(null)->ids();
+    $before = $drafts();
+    expect($before)->toHaveCount($how === 'deleted for its site' ? 1 : 0);
+    expect(craft\elements\Entry::find()->draftId($fixture['target']['draftId'])->siteId($fixture['target']['siteId'])->status(null)->exists())->toBeFalse();
+
+    // A slideout that was already open still posts the draft
+    $stale = workflowRequest(['route' => 'elements/save-draft', 'target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'user' => $user, 'body' => ['workflow-action' => $action, 'submissionId' => $fixture['submission']['id'], 'workflowReviewId' => $fixture['submission']['reviewId'], 'workflowNotes' => 'Too late']]);
+    expect(json_encode($stale['json'] ?? $stale))->toContain($how === 'approved' ? 'This submission changed before the action could be completed.' : 'You are not allowed to perform this Workflow action.');
+    expect($drafts())->toBe($before);
+    expect($stale['submission']['status'])->toBe($how === 'approved' ? 'approved' : 'pending');
+})->with([
+    'reject' => ['reject-submission', 'publisher'],
+    'revoke' => ['revoke-submission', 'editor'],
+])->with(['approved', 'deleted', 'deleted for its site']);
+
+it('submits a new entry from a front-end form that posts another entry ID', function() {
+    $other = workflowRequest(['fixture' => 'canonical', 'user' => 'publisher'])['target'];
+    $result = workflowRequest(['route' => 'workflow/elements/save-entry', 'cp' => false, 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission', 'entryId' => $other['elementId']]]);
+    workflowAssertSuccess($result);
+    expect($result['submission']['pending'])->toBeTrue();
+});
+
+it('submits a new entry that is made again after it fails to save', function() {
+    $result = workflowRequest(['submitNewTwice' => true, 'user' => 'selfPublisher']);
+    expect($result['newSaved'])->toBe([false, true]);
+    expect($result['submission']['status'])->toBe('pending');
+});
+
+it('submits a front-end form when another entry cannot be saved before it', function() {
+    $other = workflowRequest(['fixture' => 'canonical', 'user' => 'publisher'])['target'];
+    $result = workflowRequest(['route' => 'workflow/elements/save-entry', 'cp' => false, 'user' => 'selfPublisher', 'saveOther' => $other, 'saveOtherBefore' => true, 'saveOtherSummary' => '', 'body' => ['workflow-action' => 'save-submission']]);
+    workflowAssertSuccess($result);
+    expect($result['otherSaved'])->toBeFalse();
+    expect($result['submission']['pending'])->toBeTrue();
+});
+
+it('leaves an entry saved after a refused front-end form out of the action', function() {
+    $other = workflowRequest(['fixture' => 'canonical', 'user' => 'publisher'])['target'];
+    $result = workflowRequest(['route' => 'workflow/elements/save-entry', 'cp' => false, 'user' => 'selfPublisher', 'saveAfterFailure' => $other, 'body' => ['workflow-action' => 'save-submission', 'fields' => ['summary' => '']]]);
+    expect($result['exception']['message'] ?? null)->toContain('Summary');
+    expect($result['savedAfterFailure'])->toBeTrue();
+    expect(verbb\workflow\elements\Submission::find()->ownerId($other['elementId'])->siteId('*')->status(null)->exists())->toBeFalse();
+});
+
+it('submits a new entry from a site controller that posts another entry ID', function(bool $updateFirst) {
+    $other = workflowRequest(['fixture' => 'canonical', 'user' => 'publisher'])['target'];
+    $result = workflowRequest(['submitReplyTo' => $other['elementId'], 'user' => 'selfPublisher', 'updateFirst' => $updateFirst]);
+    expect($result['updatedFirst'] ?? null)->toBe($updateFirst ? false : null);
+    expect($result['submission']['status'])->toBe('pending');
+})->with(['on its own' => false, 'after an update that is refused' => true]);

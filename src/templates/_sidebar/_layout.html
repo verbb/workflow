@@ -3,23 +3,26 @@
 {% block emptyPane %}{% endblock %}
 
 {% for submission in submissions %}
+    {# A submission whose draft is gone can't be acted on, so it's only shown as history #}
+    {% set isClosed = submission.isComplete or not submission.getReviewableEntry() %}
+
     <div class="pane workflow-pane workflow-history-pane">
         <div class="workflow-history-pane-heading-wrap">
             <div class="workflow-history-pane-heading">
-                <label>{{ 'Submission on {date}.' | t('workflow', { date: submission.dateCreated | datetime('medium') }) }}</label>
+                <label id="history-pane-{{ loop.index }}-label">{{ 'Submission on {date}.' | t('workflow', { date: submission.dateCreated | datetime('medium') }) }}</label>
 
-                {% if submission.isComplete %}
-                    <a class="fieldtoggle" data-target="history-pane-{{ loop.index }}"></a>
+                {% if isClosed %}
+                    <a class="fieldtoggle" data-target="history-pane-{{ loop.index }}" role="button" aria-labelledby="history-pane-{{ loop.index }}-label" aria-controls="history-pane-{{ loop.index }}" aria-expanded="false"></a>
                 {% endif %}
             </div>
         </div>
 
         {% block newPane %}{% endblock %}
         
-        <div id="history-pane-{{ loop.index }}" {% if submission.isComplete %}class="hidden"{% endif %}>
+        <div id="history-pane-{{ loop.index }}" {% if isClosed %}class="hidden"{% endif %}>
             {% for review in submission.getReviews() %}
                 {# Allow is to include role-specific content for the latest review, if incomplete, and if pending #}
-                {% if loop.first and not submission.isComplete and submission.isPending %}
+                {% if loop.first and not isClosed and submission.isPending %}
                     {% block reviewBlock %}{% endblock %}
                 {% endif %}
 
@@ -31,8 +34,8 @@
                 <div class="workflow-history">
                     <div class="workflow-history-heading">
                         <span class="status {{ review.status }}"></span>
-                        <label>{{ '{status} submission' | t('workflow', { status: statusText | title | t('workflow') }) }}</label>
-                        <a class="fieldtoggle" data-target="{{ anchorKey }}"></a>
+                        <label id="{{ anchorKey }}-label">{{ '{status} submission' | t('workflow', { status: statusText | title | t('workflow') }) }}</label>
+                        <a class="fieldtoggle" data-target="{{ anchorKey }}" role="button" aria-labelledby="{{ anchorKey }}-label" aria-controls="{{ anchorKey }}" aria-expanded="false"></a>
                     </div>
 
                     <div id="{{ anchorKey }}" class="workflow-history-info hidden">
@@ -44,7 +47,7 @@
                             {% endif %}
 
                             {% if review.hasChanges() %}
-                                <a data-workflow-view-changes data-review-id="{{ review.id }}">{{ 'View changes' | t('workflow') }}</a>
+                                <a href="#" data-workflow-view-changes data-review-id="{{ review.id }}">{{ 'View changes' | t('workflow') }}</a>
                             {% endif %}
                         </div>
                     </div>

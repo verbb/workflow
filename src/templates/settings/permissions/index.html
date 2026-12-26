@@ -13,7 +13,9 @@
 
 {% set sections = [] %}
 {% for section in craft.app.entries.getAllSections() %}
-    {% set sections = [{ value: section.uid, label: section.name | e }] | merge(sections) %}
+    {# Capture the label so it's escaped once, whether or not Craft escapes checkbox labels itself #}
+    {% set sectionLabel %}{{ section.name }}{% endset %}
+    {% set sections = [{ value: section.uid, label: sectionLabel }] | merge(sections) %}
 {% endfor %}
 
 {{ forms.checkboxSelectField({

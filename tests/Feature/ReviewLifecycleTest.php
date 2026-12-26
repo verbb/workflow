@@ -36,6 +36,24 @@ it('cannot approve the same reviewer stage twice', function() {
     expect($duplicate['nextReviewer'])->toBe('reviewersTwo');
 });
 
+it('keeps the publisher panel for editors who also publish after a reviewer approves', function() {
+    $fixture = workflowSubmission('draft', context: ['reviewStages' => 1]);
+    workflowAssertSuccess(workflowAction($fixture, 'approve-review', 'reviewerOne'));
+    $result = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'user' => 'selfPublisher', 'context' => $fixture['context'], 'inspectSidebar' => true]);
+    expect($result['sidebar'])->toContain('approve-submission');
+    expect($result['sidebar'])->not->toContain('data-value="revoke-submission"');
+});
+
+it('shows the reviewer panel to editors in the second reviewer group when it is their turn', function() {
+    $fixture = workflowSubmission('draft', context: ['reviewStages' => 2]);
+    workflowAssertSuccess(workflowAction($fixture, 'approve-review', 'reviewerOne'));
+    workflowWithUsers(['reviewerTwo' => ['groups' => ['editors', 'reviewersTwo']]], function() use ($fixture) {
+        $result = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'user' => 'reviewerTwo', 'context' => $fixture['context'], 'inspectSidebar' => true]);
+        expect($result['sidebar'])->toContain('approve-review');
+        expect($result['sidebar'])->not->toContain('data-value="revoke-submission"');
+    });
+});
+
 it('restarts review after rejection and resubmission', function(string $action, string $user) {
     $fixture = workflowSubmission('draft', context: ['reviewStages' => 2]);
     $rejected = workflowAction($fixture, $action, $user);
@@ -54,6 +72,18 @@ it('restarts review after rejection and resubmission', function(string $action, 
     workflowAssertSuccess($approved);
     expect($approved['canonical']['summary'])->toBe('Corrected submission');
 })->with([['reject-review', 'reviewerOne'], ['reject-submission', 'publisher']]);
+
+it('lets a publisher apply a rejected draft with the native action', function() {
+    $rejected = workflowAction(workflowSubmission('draft'), 'reject-submission');
+    workflowAssertSuccess($rejected);
+    // The rejected draft's page still posts its latest review.
+    $body = ['submissionId' => $rejected['submission']['id'], 'workflowReviewId' => $rejected['submission']['reviewId']];
+    $stale = workflowRequest(['route' => 'elements/apply-draft', 'target' => $rejected['target'], 'siteId' => $rejected['target']['siteId'], 'user' => 'publisher', 'body' => array_replace($body, ['workflowReviewId' => $rejected['submission']['reviewId'] - 1])]);
+    expect($stale['exception']['class'] ?? null)->toBe(yii\web\ConflictHttpException::class);
+    $result = workflowRequest(['route' => 'elements/apply-draft', 'target' => $rejected['target'], 'siteId' => $rejected['target']['siteId'], 'user' => 'publisher', 'body' => $body]);
+    workflowAssertSuccess($result);
+    expect($result['canonical']['summary'])->toBe('Revised summary');
+});
 
 it('lets an editor revoke and create a new submission', function(string $kind) {
     $fixture = workflowSubmission($kind);
@@ -85,6 +115,18 @@ it('can approve without applying content through a registered action', function(
     expect($approved['submission']['status'])->toBe('approved');
     expect($approved['draftExists'])->toBeTrue();
     expect($approved['canonical']['summary'])->toBe('Original summary');
+});
+
+it('leaves an action without a menu item out of the menu', function() {
+    // The panel lists what the person looking at it can do
+    $labels = function(array $context) {
+        $menu = workflowInspect(workflowSubmission('draft', context: $context))['menu'];
+        expect(array_is_list($menu))->toBeTrue();
+        return array_map(fn(array $item) => $item['label'] ?? null, $menu);
+    };
+    $before = $labels(['approveOnly' => true]);
+    expect($before)->not->toBeEmpty();
+    expect($labels(['approveOnly' => true, 'hiddenAction' => true]))->toBe($before);
 });
 
 it('rejects duplicate pending submissions', function(string $kind) {

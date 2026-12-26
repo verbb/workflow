@@ -90,7 +90,7 @@ The status of the review. One of `approved`, `pending`, `revoked`, `rejected`.
 
 **Type:** `string|null`
 
-Any notes left by the user.
+Any notes left by the user. They're returned HTML-encoded, so print them with `raw`.
 :::
 
 ::: reference

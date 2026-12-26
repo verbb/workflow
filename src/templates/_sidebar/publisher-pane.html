@@ -7,8 +7,8 @@
         <div class="workflow-submission">
             <div class="workflow-submission-heading">
                 <span class="status pending"></span>
-                <label>{{ 'Awaiting approval' | t('workflow') }}</label>
-                <a class="fieldtoggle" data-target="workflow-submission-info"></a>
+                <label id="workflow-submission-info-label">{{ 'Awaiting approval' | t('workflow') }}</label>
+                <a class="fieldtoggle" data-target="workflow-submission-info" role="button" aria-labelledby="workflow-submission-info-label" aria-controls="workflow-submission-info" aria-expanded="false"></a>
             </div>
 
             <div id="workflow-submission-info" class="hidden">

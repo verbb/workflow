@@ -5,8 +5,12 @@ use verbb\workflow\Workflow;
 use verbb\workflow\models\Review;
 
 use Craft;
+use craft\controllers\ElementIndexesController;
 use craft\elements\actions\SetStatus as BaseSetStatus;
 use craft\elements\db\ElementQueryInterface;
+use craft\errors\InvalidElementException;
+
+use yii\web\HttpException;
 
 class SetStatus extends BaseSetStatus
 {
@@ -27,10 +31,18 @@ class SetStatus extends BaseSetStatus
     public function getTriggerHtml(): ?string
     {
         $currentUser = Craft::$app->getUser()->getIdentity();
-        $currentSite = Craft::$app->getSites()->getCurrentSite();
+        $controller = Craft::$app->controller;
+
+        // The current site is always the primary one in the control panel, so use the site the index is showing.
+        $siteId = $controller instanceof ElementIndexesController ? $controller->getElementQuery()->siteId : null;
+        $site = is_numeric($siteId) ? Craft::$app->getSites()->getSiteById((int)$siteId) : null;
+
+        if (!$site) {
+            $site = Craft::$app->getSites()->getCurrentSite();
+        }
 
         return Craft::$app->getView()->renderTemplate('workflow/_elementactions/status', [
-            'statuses' => Workflow::$plugin->getSubmissionPermissions()->getAllowedBulkStatuses($currentUser, $currentSite),
+            'statuses' => Workflow::$plugin->getSubmissionPermissions()->getAllowedBulkStatuses($currentUser, $site),
         ]);
     }
 
@@ -40,12 +52,15 @@ class SetStatus extends BaseSetStatus
 
         $submissions = $query->all();
         $failCount = 0;
+        $notesRequired = false;
 
         $currentUser = Craft::$app->getUser()->getIdentity();
 
         foreach ($submissions as $submission) {
+            $submission = $submission->getOwnerSiteSubmission();
+
             // Skip if there's nothing to change
-            if ($submission->status == $this->status) {
+            if (!$submission->isStatusChange($this->status)) {
                 continue;
             }
 
@@ -55,7 +70,24 @@ class SetStatus extends BaseSetStatus
                 continue;
             }
 
-            if (!$submissionsService->triggerSubmissionStatus($this->status, $submission)) {
+            // There's nowhere to add notes here, so these have to be approved from the submission or entry.
+            if ($this->status === Review::STATUS_APPROVED && Workflow::$plugin->getSettings()->getPublisherNotesRequired($submission->getOwnerSite())) {
+                $notesRequired = true;
+                $failCount++;
+
+                continue;
+            }
+
+            try {
+                $success = $submissionsService->triggerSubmissionStatus($this->status, $submission);
+            } catch (InvalidElementException|HttpException $e) {
+                // Approving applies the draft, which throws when it's refused. Carry on with the other submissions.
+                Workflow::error("Unable to set submission {$submission->id} to {$this->status}: {$e->getMessage()}");
+
+                $success = false;
+            }
+
+            if (!$success) {
                 $failCount++;
 
                 continue;
@@ -63,6 +95,12 @@ class SetStatus extends BaseSetStatus
 
             // Update it to reflect it back in the table
             $submission->clearReviews();
+        }
+
+        if ($notesRequired) {
+            $this->setMessage(Craft::t('workflow', 'Notes are required to approve. Open each submission to add them.'));
+
+            return $failCount !== count($submissions);
         }
 
         // Did all of them fail?

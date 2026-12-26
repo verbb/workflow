@@ -136,3 +136,15 @@ it('requires approval from a newly inserted group after earlier stages were comp
     expect($second['nextReviewer'])->toBeNull();
     expect($second['submission']['reviewCount'])->toBe(3);
 });
+
+it('only offers editors actions on their own submissions', function(string $user, bool $offered) {
+    $fixture = workflowSubmission('draft');
+    $pending = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'user' => $user, 'inspectSidebar' => true]);
+    expect(str_contains($pending['sidebar'], 'data-value="revoke-submission"'))->toBe($offered);
+    workflowAssertSuccess(workflowAction($fixture, 'reject-submission'));
+    $rejected = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'user' => $user, 'inspectSidebar' => true]);
+    expect(str_contains($rejected['sidebar'], 'data-value="save-submission"'))->toBe($offered);
+    $draft = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor']);
+    $panel = workflowRequest(['target' => $draft['target'], 'siteId' => $draft['target']['siteId'], 'user' => $user, 'inspectSidebar' => true]);
+    expect(str_contains($panel['sidebar'], 'data-value="save-submission"'))->toBe($offered);
+})->with([['editor', true], ['editorTwo', false]]);

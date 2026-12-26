@@ -11,10 +11,48 @@ if (typeof Craft.Workflow === typeof undefined) {
 
 (function($) {
 
-$('[data-workflow-view-changes]').on('click', function(e) {
+// This file is only loaded once per page, so listen for links in slideouts opened later as well
+$(document).on('click', '[data-workflow-view-changes]', function(e) {
     e.preventDefault();
 
     new Craft.Workflow.ViewChangesModal($(this).data('review-id'));
+});
+
+// Craft keeps the inputs a button adds to a slideout's form. If the action is refused, the slideout stays open and the next
+// autosave or save would repeat it.
+function getActionInputs(editor) {
+    if (editor.isFullPage) {
+        return $();
+    }
+
+    var names = ['workflow-action', 'action', 'redirect', 'dropProvisional'].map(function(name) {
+        return editor.namespaceInputName(name);
+    });
+    var $inputs = editor.$container.children('input[type="hidden"]').not('.action-input').filter(function() {
+        return names.indexOf(this.name) !== -1;
+    });
+
+    // Only when one of our own buttons was used
+    return $inputs.filter('[name="' + names[0] + '"]').length ? $inputs : $();
+}
+
+Garnish.on(Craft.ElementEditor, 'beforeSubmit', function(e) {
+    var $inputs = getActionInputs(e.target);
+
+    // Craft reads the form right after this event
+    setTimeout(function() {
+        $inputs.remove();
+    }, 0);
+});
+
+// Choosing a button again while Craft is still submitting adds another set. Craft before 5.2 doesn't have this event.
+Garnish.on(Craft.ElementEditor, 'afterSubmit', function(e) {
+    getActionInputs(e.target).remove();
+});
+
+// Craft only marks a link as opened or closed with a class, so pass that on to screen readers
+$(document).on('click keydown keyup', '.workflow-pane a.fieldtoggle', function() {
+    $(this).attr('aria-expanded', $(this).hasClass('expanded') ? 'true' : 'false');
 });
 
 Craft.Workflow.ViewChangesModal = Garnish.Modal.extend({

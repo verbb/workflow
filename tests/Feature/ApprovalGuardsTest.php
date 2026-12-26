@@ -14,6 +14,53 @@ it('does not approve invalid content', function(string $kind, string $path) {
     }
 })->with(['draft', 'legacy'])->with(['editor', 'status']);
 
+it('approves a draft whose live entry has since been corrected', function(string $field, mixed $value, string $path) {
+    $context = ['requiredField' => $field];
+    $fixture = workflowSubmission('draft');
+    $live = array_replace($fixture['target'], ['elementId' => $fixture['target']['canonicalId'], 'draftId' => null]);
+    $value ??= [$live['elementId']];
+    // Craft leaves out nested entries that were added in the same second as the draft.
+    sleep(1);
+    workflowAssertSuccess(workflowRequest(['target' => $live, 'siteId' => $live['siteId'], 'alter' => 'attributes', 'fields' => [$field => $value]]));
+    $path === 'index' ? workflowBulk([$fixture], 'approved', context: $context) : workflowStatus($fixture, overrides: ['context' => $context]);
+    $result = workflowInspect($fixture);
+    expect($result['submission']['status'])->toBe('approved');
+    expect($result['canonical']['summary'])->toBe('Revised summary');
+    $entry = craft\elements\Entry::find()->id($live['elementId'])->siteId($live['siteId'])->status(null)->one();
+    expect($entry->isFieldEmpty($field))->toBeFalse();
+})->with([
+    'relation' => ['relatedEntries', null],
+    'nested entries' => ['body', ['new1' => ['type' => 'textBlock', 'title' => 'Corrected block', 'fields' => ['summary' => 'Corrected content']]]],
+])->with(['status', 'index']);
+
+it('does not keep newer live changes in a draft that cannot be approved', function() {
+    $fixture = workflowSubmission('draft');
+    $live = array_replace($fixture['target'], ['elementId' => $fixture['target']['canonicalId'], 'draftId' => null]);
+    $details = fn(array $target) => craft\elements\Entry::find()->id($target['elementId'])->siteId($target['siteId'])->drafts(null)->status(null)->one()->getFieldValue('details');
+    workflowAssertSuccess(workflowRequest(['target' => $live, 'siteId' => $live['siteId'], 'alter' => 'attributes', 'fields' => ['details' => [['col1' => 'Newer live cell']]]]));
+    $refused = workflowStatus($fixture, overrides: ['context' => ['requiredField' => 'relatedEntries']]);
+    expect($refused['exception'] ?? null)->toBeNull();
+    expect($refused['error'])->toBe('Related entries cannot be blank.');
+    expect($refused['submission']['status'])->toBe('pending');
+    expect($refused['submission']['reviewCount'])->toBe(1);
+    expect($refused['canonical']['summary'])->toBe('Original summary');
+    expect($details($fixture['target'])[0]['col1'] ?? null)->not->toBe('Newer live cell');
+    $approved = workflowStatus($fixture);
+    workflowAssertSuccess($approved);
+    expect($approved['submission']['status'])->toBe('approved');
+    expect($details($live)[0]['col1'])->toBe('Newer live cell');
+});
+
+it('merges a refused draft again when it is applied later in the request', function() {
+    $fixture = workflowSubmission('draft');
+    $live = array_replace($fixture['target'], ['elementId' => $fixture['target']['canonicalId'], 'draftId' => null]);
+    workflowAssertSuccess(workflowRequest(['target' => $live, 'siteId' => $live['siteId'], 'alter' => 'attributes', 'fields' => ['details' => [['col1' => 'Newer live cell']]]]));
+    $result = workflowRequest(['target' => $fixture['target'], 'siteId' => $live['siteId'], 'alter' => 'applyInvalid']);
+    expect($result['exception']['class'])->toBe(craft\errors\InvalidElementException::class);
+    expect($result['outdated'])->toBeTrue();
+    expect($result['submission']['status'])->toBe('pending');
+});
+
 it('requires Craft entry permissions in addition to the publisher role', function(string $kind) {
     $fixture = workflowSubmission($kind);
     $result = workflowApprove($fixture, overrides: ['user' => 'limitedPublisher']);

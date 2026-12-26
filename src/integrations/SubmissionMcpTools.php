@@ -20,6 +20,8 @@ use craft\mcp\serializers\ElementSerializer;
 
 use yii\web\HttpException;
 
+use Throwable;
+
 use Mcp\Capability\Attribute\McpTool;
 use Mcp\Capability\Attribute\Schema;
 use Mcp\Exception\ToolCallException;
@@ -278,7 +280,7 @@ class SubmissionMcpTools
             'entryId' => $submission->ownerId,
             'draftId' => $entry?->draftId,
             'siteId' => $submission->ownerSiteId,
-            'title' => $entry?->title,
+            'title' => $this->_entryName($entry),
             'section' => $entry?->getSection()?->handle,
             'editor' => $editor ? ['id' => $editor->id, 'name' => $editor->getName()] : null,
             'dateSubmitted' => DateTimeHelper::toIso8601($submission->dateCreated) ?: null,
@@ -288,6 +290,20 @@ class SubmissionMcpTools
             'canReject' => $decisions['reject'] ?? false,
             'cpEditUrl' => $entry?->getCpEditUrl(),
         ];
+    }
+
+    private function _entryName(?Entry $entry): ?string
+    {
+        if (!$entry || $entry->title) {
+            return $entry?->title;
+        }
+
+        // A label format with an error shouldn't stop the submission, or the rest of the list, being read
+        try {
+            return $entry->getUiLabel();
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     private function _review(Review $review): array
@@ -329,8 +345,12 @@ class SubmissionMcpTools
         $diff = $content->getDiff($live ? $content->getRevisionData($live) : [], $content->getRevisionData($entry));
         $changes = [];
 
+        // Craft keeps newer edits to the live entry when it applies a draft that didn't change the same thing.
         foreach ($diff as $name => $change) {
-            if ($name === 'fields') {
+            // Craft tracks an entry's authors under one name
+            $trackedName = $name === 'authorId' ? 'authorIds' : $name;
+
+            if ($name === 'fields' || ($entry->isAttributeOutdated($trackedName) && !$entry->isAttributeModified($trackedName))) {
                 continue;
             }
 
@@ -339,7 +359,13 @@ class SubmissionMcpTools
 
         foreach ($diff['fields'] ?? [] as $key => $change) {
             // Field values are keyed by handle and ID, so a renamed handle still compares.
-            $changes[] = $this->_change(explode(':', (string)$key)[0], 'field', $change);
+            $handle = explode(':', (string)$key)[0];
+
+            if ($entry->isFieldOutdated($handle) && !$entry->isFieldModified($handle)) {
+                continue;
+            }
+
+            $changes[] = $this->_change($handle, 'field', $change);
         }
 
         return $changes;

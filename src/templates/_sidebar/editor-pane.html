@@ -14,7 +14,20 @@
     {% set canSubmitForReview = false %}
 {% endif %}
 
+{# Craft has no form to submit for people who can view a draft but not save it #}
+{% if not craft.app.getElements().canSave(entry, currentUser) %}
+    {% set canSubmitForReview = false %}
+{% endif %}
+
 {% extends 'workflow/_sidebar/_layout' %}
+
+{# Craft's own form publishes new entries and unsaved changes for people who can save them, so post to the draft instead #}
+{% set saveDraftAttributes = {
+    data: entry.getIsUnpublishedDraft() or entry.isProvisionalDraft ? {
+        action: 'elements/save-draft',
+        params: entry.isProvisionalDraft ? { dropProvisional: 1 } : null,
+    } : {},
+} %}
 
 {% set newSubmissionHtml %}
     <div class="workflow-submission">
@@ -23,7 +36,7 @@
         </div>
 
         <div class="instructions">
-            <p>{{ 'Submitting this entry for review will lock further edits and notify the next editors in the approval process that this entry is ready for approval.' | t('workflow') }}</p>
+            <p>{{ (settings.lockDraftSubmissions ? 'Submitting this entry for review will lock further edits and notify the next editors in the approval process that this entry is ready for approval.' : 'Submitting this entry for review will notify the next editors in the approval process that this entry is ready for approval.') | t('workflow') }}</p>
         </div>
 
         <div class="workflow-submission-body">
@@ -42,7 +55,7 @@
         </div>
 
         <div class="workflow-submission-footer">
-            <a class="btn formsubmit submit" data-param="workflow-action" data-value="save-submission" data-redirect="{{ '{cpEditUrl}' | hash }}">{{ 'Save draft and submit for review' | t('workflow') }}</a>
+            <a class="btn formsubmit submit" data-param="workflow-action" data-value="save-submission" data-redirect="{{ '{cpEditUrl}' | hash }}" {{ attr(saveDraftAttributes) }}>{{ 'Save draft and submit for review' | t('workflow') }}</a>
         </div>
     </div>
 {% endset %}
@@ -65,7 +78,7 @@
 {% endblock %}
 
 {% block newPane %}
-    {% if canSubmitForReview and not submission.isComplete and not submission.isPending %}
+    {% if canSubmitForReview and not isClosed and not submission.isPending and (currentUser.admin or submission.editorId == currentUser.id) %}
         <div class="workflow-history-action">
             {{ newSubmissionHtml }}
 
@@ -81,13 +94,13 @@
         <div class="workflow-submission">
             <div class="workflow-submission-heading">
                 <span class="status pending"></span>
-                <label>{{ 'Awaiting approval' | t('workflow') }}</label>
-                <a class="fieldtoggle" data-target="workflow-submission-info"></a>
+                <label id="workflow-submission-info-label">{{ 'Awaiting approval' | t('workflow') }}</label>
+                <a class="fieldtoggle" data-target="workflow-submission-info" role="button" aria-labelledby="workflow-submission-info-label" aria-controls="workflow-submission-info" aria-expanded="false"></a>
             </div>
 
             <div id="workflow-submission-info" class="hidden">
                 <div class="instructions">
-                    <p style="color: #da5a47;">{{ 'This entry was submitted for review on {date} and is awaiting approval. Changes cannot be made until approved.' | t('workflow', { date: review.dateCreated | datetime('medium') }) }}</p>
+                    <p style="color: #da5a47;">{{ (settings.lockDraftSubmissions ? 'This entry was submitted for review on {date} and is awaiting approval. Changes cannot be made until approved.' : 'This entry was submitted for review on {date} and is awaiting approval.') | t('workflow', { date: review.dateCreated | datetime('medium') }) }}</p>
 
                     {% if review.notes %}
                         <p class="code">{{ '{role} Notes: “{note}”' | t('workflow', { role: review.roleName, note: review.notes }) | raw | nl2br }}</p>
@@ -99,9 +112,11 @@
         <input type="hidden" name="submissionId" value="{{ submission.id }}">
         <input type="hidden" name="workflowReviewId" value="{{ review.id }}">
 
-        <div class="workflow-submission-footer">
-            <a class="btn formsubmit" data-param="workflow-action" data-value="revoke-submission" data-redirect="{{ '{cpEditUrl}' | hash }}">{{ 'Revoke submission' | t('workflow') }}</a>
-        </div>
+        {% if currentUser.admin or submission.editorId == currentUser.id %}
+            <div class="workflow-submission-footer">
+                <a class="btn formsubmit" data-param="workflow-action" data-value="revoke-submission" data-redirect="{{ '{cpEditUrl}' | hash }}" {{ attr(saveDraftAttributes) }}>{{ 'Revoke submission' | t('workflow') }}</a>
+            </div>
+        {% endif %}
 
         {# Disable the save button if there's a pending submission #}
         {% include 'workflow/_sidebar/_includes/scripts' %}

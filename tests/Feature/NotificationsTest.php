@@ -21,6 +21,23 @@ it('notifies publishers directly when no review stage is configured', function()
     expect(workflowRecipients($fixture))->toBe(['publisher@example.test', 'selfPublisher@example.test']);
 });
 
+it('uses the name Craft shows for entries without a title', function(?string $format, string $name, bool $sandbox) {
+    $context = ['notifications' => true, 'withoutTitles' => true, 'uiLabelFormat' => $format, 'twigSandbox' => $sandbox];
+    $fixture = workflowSubmission('cp', context: $context);
+    expect($fixture['entry']['title'])->toBeNull();
+    expect($fixture['mail'][0]['subject'])->toStartWith("\"$name\" has been submitted");
+    $page = workflowRequest(['route' => 'workflow/submissions/edit', 'params' => ['submissionId' => $fixture['submission']['id']], 'context' => $context, 'json' => false, 'renderResponse' => true]);
+    expect($page['html'])->toContain("Submission for “{$name}” on");
+    $approved = workflowApprove($fixture);
+    workflowAssertSuccess($approved);
+    expect($approved['mail'][0]['subject'])->toStartWith("Your submission for \"$name\" has been approved");
+})->with([
+    'without a label' => [null, 'Untitled entry', false],
+    'with a label' => ['Quote: {summary}', 'Quote: Submitted content', false],
+    'with a label in the Twig sandbox' => ['Quote: {summary}', 'Quote: Submitted content', true],
+    'with a label that the Twig sandbox does not allow' => ['{% if craft.app %}Quote: {summary}{% endif %}', 'Quote: Submitted content', true],
+]);
+
 it('sends the editor one notification after rejection', function(string $action, string $user) {
     $fixture = workflowSubmission('draft', context: ['reviewStages' => 1, 'notifications' => true]);
     $result = workflowAction($fixture, $action, $user);

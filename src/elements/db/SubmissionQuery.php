@@ -192,6 +192,22 @@ class SubmissionQuery extends ElementQuery
         return parent::beforePrepare();
     }
 
+    public function exists($db = null): bool
+    {
+        $orderBy = $this->orderBy;
+
+        // Craft drops the selected columns for this check, including the one we sort by, and the order doesn't matter
+        if ($this->_orderByLastReviewDate() && $this->getCachedResult() === null) {
+            $this->orderBy = [];
+        }
+
+        try {
+            return parent::exists($db);
+        } finally {
+            $this->orderBy = $orderBy;
+        }
+    }
+
 
     // Protected Methods
     // =========================================================================

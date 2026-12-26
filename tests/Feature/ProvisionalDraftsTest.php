@@ -50,6 +50,16 @@ it('blocks autosave changes to a pending submitted draft', function() {
     expect($result['submission']['reviewCount'])->toBe(1);
 });
 
+it('saves new entries and provisional edits as drafts from the Workflow panel', function(string $kind) {
+    $context = [];
+    $fixture = $kind === 'cp' ? workflowRequest(['route' => 'entries/create', 'user' => 'canonicalEditor']) : workflowRequest(['fixture' => $kind, 'author' => 'canonicalEditor', 'user' => 'canonicalEditor']);
+    $panel = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'user' => 'canonicalEditor', 'inspectSidebar' => true]);
+    preg_match('/<a[^>]*data-value="save-submission"[^>]*>/', $panel['sidebar'], $button);
+    expect($button)->not->toBeEmpty();
+    expect(str_contains($button[0], 'data-action="elements/save-draft"'))->toBe($kind !== 'draft');
+    expect(str_contains($button[0], 'dropProvisional'))->toBe($kind === 'provisional');
+})->with(['cp', 'provisional', 'draft']);
+
 it('does not publish unrelated provisional edits when approving a submitted draft', function() {
     $submitted = workflowSubmission('draft');
     $canonical = $submitted;

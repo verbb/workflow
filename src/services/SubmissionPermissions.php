@@ -40,6 +40,7 @@ class SubmissionPermissions extends Component
                 ->ownerSiteId($entry->siteId)
                 ->ownerDraftId($entry->draftId ?? ':empty:')
                 ->siteId($entry->siteId)
+                ->status(null)
                 ->isComplete(false)
                 ->limit(1)
                 ->one();

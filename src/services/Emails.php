@@ -16,6 +16,7 @@ use craft\elements\Entry;
 use craft\elements\User;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use craft\mail\Message;
 use craft\models\UserGroup;
 
 use Exception;
@@ -86,8 +87,7 @@ class Emails extends Component
 
         foreach ($reviewers as $key => $user) {
             try {
-                $mail = Craft::$app->getMailer()
-                    ->composeFromKey('workflow_publisher_notification', ['submission' => $submission, 'review' => $review])
+                $mail = $this->_composeFromKey('workflow_publisher_notification', $submission, $review)
                     ->setTo($user);
 
                 // Fire a 'beforeSendReviewerEmail' event
@@ -150,8 +150,7 @@ class Emails extends Component
 
         foreach ($publishers as $key => $user) {
             try {
-                $mail = Craft::$app->getMailer()
-                    ->composeFromKey('workflow_publisher_notification', ['submission' => $submission, 'review' => $review])
+                $mail = $this->_composeFromKey('workflow_publisher_notification', $submission, $review)
                     ->setTo($user);
 
                 // Fire a 'beforeSendPublisherEmail' event
@@ -231,10 +230,7 @@ class Emails extends Component
         try {
             $template = $fromReviewer ? 'workflow_editor_review_notification' : 'workflow_editor_notification';
 
-            $mail = Craft::$app->getMailer()->composeFromKey($template, [
-                'submission' => $submission,
-                'review' => $review,
-            ]);
+            $mail = $this->_composeFromKey($template, $submission, $review);
 
             $mail->setTo($editor);
 
@@ -324,10 +320,7 @@ class Emails extends Component
         }
 
         try {
-            $mail = Craft::$app->getMailer()->composeFromKey('workflow_published_author_notification', [
-                'submission' => $submission,
-                'review' => $review,
-            ]);
+            $mail = $this->_composeFromKey('workflow_published_author_notification', $submission, $review);
 
             $mail->setTo($entry->getAuthor());
 
@@ -357,5 +350,20 @@ class Emails extends Component
                 'line' => $e->getLine(),
             ]);
         }
+    }
+
+
+    // Private Methods
+    // =========================================================================
+
+    private function _composeFromKey(string $key, Submission $submission, Review $review): Message
+    {
+        // Get the entry's name before the message is rendered, as its label format may not work in Craft's Twig sandbox
+        $submission->getOwnerTitle();
+
+        return Craft::$app->getMailer()->composeFromKey($key, [
+            'submission' => $submission,
+            'review' => $review,
+        ]);
     }
 }

@@ -12,6 +12,7 @@ use verbb\workflow\variables\WorkflowVariable;
 use verbb\workflow\widgets\Submissions as SubmissionsWidget;
 
 use Craft;
+use craft\base\Element;
 use craft\base\Model;
 use craft\base\Plugin;
 use craft\console\Application as ConsoleApplication;
@@ -274,12 +275,17 @@ class Workflow extends Plugin
         // Prepare pending Workflow approvals before Craft starts applying a draft, save them inside Craft's transaction,
         // and only notify users after the application has committed.
         Event::on(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, [$this->getService(), 'onBeforeApplyDraft']);
+        Event::on(Elements::class, Elements::EVENT_AFTER_MERGE_CANONICAL_CHANGES, [$this->getService(), 'onAfterMergeCanonicalChanges']);
         Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, [$this->getService(), 'onAfterSaveAppliedDraft']);
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, [$this->getService(), 'onAfterApplyDraft']);
 
         // Use `Entry::EVENT_BEFORE_SAVE` in order to add validation errors. `Elements::EVENT_BEFORE_SAVE_ELEMENT` doesn't work
         Event::on(Entry::class, Entry::EVENT_BEFORE_SAVE, [$this->getService(), 'onBeforeSaveEntry']);
         Event::on(Entry::class, Entry::EVENT_AFTER_SAVE, [$this->getService(), 'onAfterSaveEntry']);
+
+        // Use `Element` for nested entries, Content Blocks and addresses too
+        Event::on(Element::class, Element::EVENT_BEFORE_VALIDATE, [$this->getService(), 'onBeforeValidateElement']);
+        Event::on(Element::class, Element::EVENT_AFTER_VALIDATE, [$this->getService(), 'onAfterValidateElement']);
 
         // Use `Elements::EVENT_AFTER_SAVE_ELEMENT` so that the element is fully finished with propagating, etc.
         Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, [$this->getService(), 'onAfterSaveElement']);

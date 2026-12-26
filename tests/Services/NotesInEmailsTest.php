@@ -26,6 +26,27 @@ it('prints review notes encoded once in each default email', function(string $ke
         ->and($text)->toContain('Don\'t &lt;b&gt;bold&lt;/b&gt; &amp; co');
 })->with(['workflow_publisher_notification', 'workflow_editor_review_notification', 'workflow_editor_notification']);
 
+it('renders every translated default email with its notes', function(string $language, string $key) {
+    $fixture = workflowSubmission('draft');
+    $submission = verbb\workflow\Workflow::$plugin->getSubmissions()->getSubmissionById($fixture['submission']['id'], $fixture['target']['siteId']);
+    $review = $submission->getLastReview();
+    $review->setNotes('Translated notes');
+    $variables = ['submission' => $submission, 'review' => $review, 'user' => $submission->getEditor()];
+
+    foreach (['subject', 'body'] as $part) {
+        $text = Craft::$app->getView()->renderSandboxedString(Craft::t('workflow', "{$key}_{$part}", language: $language), $variables);
+        expect($text)->toContain($submission->getOwnerTitle());
+    }
+
+    expect($text)->toContain('Translated notes')->toContain($submission->getOwnerCpUrl());
+})->with(['en', 'nb'])->with(['workflow_publisher_notification', 'workflow_editor_review_notification', 'workflow_editor_notification']);
+
+it('translates each default email that has Norwegian text', function() {
+    foreach (['workflow_publisher_notification', 'workflow_editor_review_notification', 'workflow_editor_notification'] as $key) {
+        expect(Craft::t('workflow', "{$key}_body", language: 'nb'))->toStartWith('Hei ');
+    }
+});
+
 it('prints notes and the draft link raw in saved system messages, leaving other tags alone', function() {
     $db = Craft::$app->getDb();
     $rows = [

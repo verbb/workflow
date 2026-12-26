@@ -1,4 +1,5 @@
-{% if settings.lockDraftSubmissions %}
+{# Slideouts are requested as JSON. They have their own form and buttons, and this would change the page behind them #}
+{% if settings.lockDraftSubmissions and not craft.app.request.acceptsJson %}
     {# Hide first so we don't see a flicker #}
     {% css %}
         #main #header .btn.submit { display: none; }

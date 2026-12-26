@@ -57,6 +57,58 @@ class Submissions extends Component
     }
 
     /**
+     * Loads the reviews, users and drafts for a list of submissions together, rather than one submission at a time.
+     */
+    public function eagerLoadSubmissions(array $submissions): void
+    {
+        $submissions = array_filter($submissions, fn($submission) => $submission instanceof Submission);
+
+        if (!$submissions) {
+            return;
+        }
+
+        $reviews = Workflow::$plugin->getReviews()->getReviewsBySubmissionIds(array_column($submissions, 'id'));
+        $userIds = [];
+        $draftIds = [];
+
+        foreach ($submissions as $submission) {
+            $submission->setReviews($reviews[$submission->id] ?? []);
+
+            foreach ($submission->getReviews() as $review) {
+                $userIds[$review->userId] = $review->userId;
+            }
+
+            if ($draftId = $submission->getLastReview()?->draftId) {
+                $draftIds[$submission->getLastReview()->elementSiteId][$draftId] = $draftId;
+            }
+        }
+
+        $users = User::find()->id(array_filter($userIds) ?: [0])->status(null)->indexBy('id')->all();
+        $drafts = [];
+
+        foreach ($draftIds as $siteId => $ids) {
+            $drafts[$siteId] = Entry::find()->drafts()->andWhere(['elements.draftId' => $ids])->siteId($siteId)->status(null)->indexBy('draftId')->all();
+        }
+
+        // Anything that isn't found here is left to load as it normally would
+        foreach ($submissions as $submission) {
+            foreach ($submission->getReviews() as $review) {
+                if (isset($users[$review->userId])) {
+                    $review->setUser($users[$review->userId]);
+                }
+            }
+
+            $review = $submission->getLastReview();
+            $draft = $review?->draftId ? ($drafts[$review->elementSiteId][$review->draftId] ?? null) : null;
+
+            // Match the checks when a review loads its own element
+            if ($draft && $draft->getCanonicalId() === $review->elementId && Craft::$app->getEntries()->getSectionById((int)$draft->sectionId)) {
+                $review->setElement($draft);
+            }
+        }
+    }
+
+    /**
      * Returns what the Submissions page's first-run checklist needs, or null once a submission has ever been made. It
      * shows only on installs made since the checklist was added, so sites that update Workflow never see it.
      *
@@ -89,7 +141,7 @@ class Submissions extends Component
         $steps = [
             'siteCount' => count($sites),
             'hasUserGroups' => (bool)Craft::$app->getUserGroups()->getAllGroups(),
-            'canCreateUserGroups' => Craft::$app->edition === CmsEdition::Pro,
+            'canCreateUserGroups' => Craft::$app->edition->value >= CmsEdition::Pro->value,
         ];
 
         foreach ($roles as $role => $groups) {
@@ -404,7 +456,7 @@ class Submissions extends Component
             $review->elementId = $entry->getCanonicalId();
             $review->elementSiteId = $entry->siteId;
             $review->draftId = null;
-            $review->data = Workflow::$plugin->getContent()->getRevisionData($entry);
+            $review->data = Workflow::$plugin->getContent()->getAppliedRevisionData($entry);
 
             return $this->_approveSubmission($entry, $currentSubmission, $review);
         });
@@ -479,7 +531,14 @@ class Submissions extends Component
                 return $this->_publishEntrySubmission($entry, $submission, $expectedReviewId);
             }
 
-            Craft::$app->getDrafts()->applyDraft($entry);
+            $previousSubmission = $this->submission;
+            $this->submission = $submission;
+
+            try {
+                Craft::$app->getDrafts()->applyDraft($entry);
+            } finally {
+                $this->submission = $previousSubmission;
+            }
 
             $savedSubmission = $this->getSubmissionById($submission->id, $submission->siteId);
 
@@ -626,7 +685,7 @@ class Submissions extends Component
             // Craft may already have started a repeatable-read transaction before the mutex was acquired.
             // Locking reads see decisions committed by a competing request, rather than that older snapshot.
             $db = Craft::$app->getDb();
-            $existingIds = $db->createCommand('SELECT [[id]] FROM {{%workflow_submissions}} WHERE [[ownerId]] = :ownerId AND [[ownerSiteId]] = :siteId AND [[isComplete]] = :complete FOR UPDATE', [
+            $existingIds = $db->createCommand('SELECT [[submissions.id]] FROM {{%workflow_submissions}} [[submissions]] INNER JOIN {{%elements}} [[elements]] ON [[elements.id]] = [[submissions.id]] WHERE [[submissions.ownerId]] = :ownerId AND [[submissions.ownerSiteId]] = :siteId AND [[submissions.isComplete]] = :complete AND [[elements.dateDeleted]] IS NULL FOR UPDATE', [
                 ':ownerId' => $entry->getCanonicalId(),
                 ':siteId' => $entry->siteId,
                 ':complete' => false,

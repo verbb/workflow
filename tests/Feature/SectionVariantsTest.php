@@ -27,6 +27,21 @@ it('preserves disabled site state when approving and applying content', function
     expect($approved['submission']['complete'])->toBeTrue();
 });
 
+it('only shows the Workflow panel on the entry being submitted', function() {
+    $fixture = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor', 'context' => ['complexContent' => true], 'inspectSidebar' => true]);
+    expect($fixture['sidebar'])->toContain('workflow-pane');
+    // A new card is a draft of its own until it's created.
+    $block = craft\elements\Entry::find()->ownerId($fixture['target']['elementId'])->siteId($fixture['target']['siteId'])->status(null)->one();
+    $card = new craft\elements\Entry(['fieldId' => $block->fieldId, 'typeId' => $block->typeId, 'siteId' => $block->siteId, 'title' => 'New card']);
+    $card->setOwner($block->getOwner());
+    $card->setPrimaryOwnerId($block->getOwner()->id);
+    expect(Craft::$app->getDrafts()->saveElementAsDraft($card, null, markAsSaved: false))->toBeTrue();
+    $block = $card;
+    $nested = workflowRequest(['target' => ['elementId' => $block->id, 'canonicalId' => $block->getCanonicalId(), 'draftId' => $block->draftId, 'siteId' => $block->siteId], 'user' => 'editor', 'context' => ['enabledSections' => '*'], 'inspectSidebar' => true]);
+    expect($nested['exception'] ?? null)->toBeNull();
+    expect($nested['sidebar'])->not->toContain('workflow-pane');
+});
+
 it('propagates shared fields while preserving other localized content', function() {
     $fixture = workflowSubmission('draft', 1);
     $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
@@ -45,6 +60,13 @@ it('propagates shared fields while preserving other localized content', function
     expect($secondary->getFieldValue('localizedSummary'))->toBe('Revised localized content');
 });
 
+it('shows section names encoded once in the permissions settings', function() {
+    $result = workflowRequest(['route' => 'workflow/settings/permissions', 'user' => 'admin', 'json' => false, 'renderResponse' => true, 'context' => ['sectionName' => 'News <b>& Events']]);
+    expect($result['exception'] ?? null)->toBeNull();
+    expect($result['html'])->toContain('News &lt;b&gt;&amp; Events');
+    expect($result['html'])->not->toContain('&amp;amp;');
+});
+
 it('removes nested content and relations only after the draft is approved', function() {
     $fixture = workflowSubmission('draft', context: ['complexContent' => true]);
     $edited = workflowEdit($fixture, 'publisher', ['fields' => ['body' => ['entries' => [], 'sortOrder' => []], 'relatedEntries' => [], 'details' => []]]);
@@ -56,4 +78,56 @@ it('removes nested content and relations only after the draft is approved', func
     expect($approved['content']['blocks'])->toBe([]);
     expect($approved['content']['details'])->toBeNull();
     expect($approved['submissionCount'])->toBe(1);
+});
+
+it('still shows a submission after its section is deleted', function() {
+    $fixture = workflowSubmission('draft', context: ['sectionType' => 'channel', 'enabledSections' => '*']);
+    $entry = craft\elements\Entry::find()->id($fixture['target']['canonicalId'])->siteId($fixture['target']['siteId'])->status(null)->one();
+    $deleted = workflowRequest(['route' => 'sections/delete-section', 'user' => 'admin', 'body' => ['id' => $entry->sectionId]]);
+    expect($deleted['exception'] ?? null)->toBeNull();
+    expect(craft\elements\Entry::find()->id($entry->id)->status(null)->exists())->toBeFalse();
+
+    $page = workflowRequest(['route' => 'workflow/submissions/edit', 'params' => ['submissionId' => $fixture['submission']['id']], 'json' => false, 'renderResponse' => true]);
+    expect($page['exception'] ?? null)->toBeNull();
+    $index = workflowRequest(['route' => 'element-indexes/get-elements', 'body' => ['elementType' => verbb\workflow\elements\Submission::class, 'source' => '*', 'context' => 'index', 'viewState' => ['mode' => 'table', 'static' => false], 'criteria' => ['siteId' => $fixture['target']['siteId'], 'status' => null]]]);
+    expect($index['exception'] ?? null)->toBeNull();
+});
+
+it('keeps a newer live email address that the draft did not change', function(?string $email) {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft', context: ['contactEmail' => $email]);
+    $live = array_replace($fixture['target'], ['elementId' => $fixture['target']['canonicalId'], 'draftId' => null]);
+    workflowAssertSuccess(workflowRequest(['target' => $live, 'siteId' => $live['siteId'], 'alter' => 'attributes', 'fields' => ['contactEmail' => 'new@example.test']]));
+    workflowAssertSuccess(workflowApprove($fixture));
+
+    foreach ($f['sites'] as $siteId) {
+        $entry = craft\elements\Entry::find()->id($live['elementId'])->siteId($siteId)->status(null)->one();
+        expect($entry->getFieldValue('contactEmail'))->toBe('new@example.test');
+        expect($entry->getFieldValue('summary'))->toBe('Revised summary');
+    }
+})->with(['set' => ['old@example.test'], 'blank' => [null]]);
+
+it('publishes an email address that the draft changed', function(string $posted) {
+    $fixture = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor', 'context' => ['contactEmail' => 'old@example.test']]);
+    $submitted = workflowEdit($fixture, 'editor', ['workflow-action' => 'save-submission', 'fields' => ['contactEmail' => $posted]]);
+    workflowAssertSuccess($submitted);
+    $live = array_replace($fixture['target'], ['elementId' => $fixture['target']['canonicalId'], 'draftId' => null]);
+    workflowAssertSuccess(workflowRequest(['target' => $live, 'siteId' => $live['siteId'], 'alter' => 'attributes', 'fields' => ['contactEmail' => 'new@example.test']]));
+    workflowAssertSuccess(workflowApprove($submitted));
+    $entry = craft\elements\Entry::find()->id($live['elementId'])->siteId($live['siteId'])->status(null)->one();
+    expect($entry->getFieldValue('contactEmail'))->toBe(trim($posted) ?: null);
+})->with(['another address' => ['editor@example.test'], 'spaces around it' => [' old@example.test '], 'no address' => ['']]);
+
+it('keeps a newer live email address in a nested entry that the draft changed', function() {
+    $body = fn(array $target) => craft\elements\Entry::find()->id($target['elementId'])->siteId($target['siteId'])->drafts(null)->status(null)->one()->getFieldValue('body')->status(null)->one();
+    $post = fn(array $target, array $fields) => ['body' => ['entries' => ['uid:' . $body($target)->uid => ['type' => 'textBlock', 'title' => 'Original block', 'fields' => $fields]], 'sortOrder' => [$body($target)->uid]]];
+    $fixture = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor', 'context' => ['complexContent' => true]]);
+    $submitted = workflowEdit($fixture, 'editor', ['workflow-action' => 'save-submission', 'fields' => $post($fixture['target'], ['summary' => 'Edited nested content'])]);
+    workflowAssertSuccess($submitted);
+    $live = array_replace($fixture['target'], ['elementId' => $fixture['target']['canonicalId'], 'draftId' => null]);
+    workflowAssertSuccess(workflowRequest(['target' => $live, 'siteId' => $live['siteId'], 'alter' => 'attributes', 'fields' => $post($live, ['contactEmail' => 'new@example.test'])]));
+    expect($body($live)->getFieldValue('contactEmail'))->toBe('new@example.test');
+    workflowAssertSuccess(workflowApprove($submitted));
+    expect($body($live)->getFieldValue('summary'))->toBe('Edited nested content');
+    expect($body($live)->getFieldValue('contactEmail'))->toBe('new@example.test');
 });
