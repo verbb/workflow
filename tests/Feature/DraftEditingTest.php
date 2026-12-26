@@ -3,11 +3,13 @@
 it('enforces pending draft locking for each workflow role', function(string $user, bool $allowed) {
     $fixture = workflowSubmission('draft', context: ['reviewStages' => 2]);
     $result = workflowEdit($fixture, $user, ['fields' => ['summary' => 'Edited while pending']]);
+
     if ($allowed) {
         workflowAssertSuccess($result);
     } else {
         workflowAssertDenied($result);
     }
+
     expect($result['entry']['summary'])->toBe($allowed ? 'Edited while pending' : 'Revised summary');
     expect($result['submission']['reviewCount'])->toBe(1);
     expect($result['canonical']['summary'])->toBe('Original summary');
@@ -65,3 +67,51 @@ it('locks a pending draft that only exists on a secondary site while the primary
     expect($approved['canonical']['summary'])->toBe('Revised summary');
     expect($approved['canonical']['title'])->toEndWith(' revised');
 });
+
+it('locks shared content of a pending draft on its other sites', function(string $user, array $settings, bool $allowed) {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft');
+    $result = workflowRequest(['route' => 'elements/save-draft', 'target' => $fixture['target'], 'siteId' => $f['sites'][1], 'user' => $user, 'context' => $settings, 'body' => ['fields' => ['summary' => 'Edited through another site']]]);
+
+    if ($allowed) {
+        workflowAssertSuccess($result);
+    } else {
+        workflowAssertDenied($result);
+    }
+
+    expect(workflowInspect($fixture)['entry']['summary'])->toBe($allowed ? 'Edited through another site' : 'Revised summary');
+})->with([
+    'editor' => ['editor', [], false],
+    'editor, without locking' => ['editor', ['lockDraftSubmissions' => false], true],
+    'publisher' => ['publisher', [], true],
+]);
+
+it('keeps separately translated content of a pending draft editable on its other sites', function() {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft');
+
+    // A form that posts every field, with only the translated one changed
+    $result = workflowRequest(['route' => 'elements/save-draft', 'target' => $fixture['target'], 'siteId' => $f['sites'][1], 'user' => 'editor', 'body' => ['fields' => ['summary' => 'Revised summary', 'localizedSummary' => 'Translated']]]);
+    workflowAssertSuccess($result);
+    expect(workflowInspect($fixture)['entry']['summary'])->toBe('Revised summary');
+});
+
+it('locks entries nested in a pending draft', function(string $user, int $site, bool $allowed) {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft', context: ['complexContent' => true]);
+    expect($fixture['entryBlocks'])->toBe(['Original nested content']);
+
+    $result = workflowRequest(['route' => 'elements/save', 'nested' => true, 'target' => $fixture['target'], 'siteId' => $f['sites'][$site], 'user' => $user, 'context' => $fixture['context'], 'body' => ['fields' => ['summary' => 'Edited block']]]);
+
+    if ($allowed) {
+        workflowAssertSuccess($result);
+    } else {
+        workflowAssertDenied($result);
+    }
+
+    expect(workflowInspect($fixture)['entryBlocks'])->toBe([$allowed ? 'Edited block' : 'Original nested content']);
+})->with([
+    'editor' => ['editor', 0, false],
+    'editor, through another site' => ['editor', 1, false],
+    'publisher' => ['publisher', 0, true],
+]);

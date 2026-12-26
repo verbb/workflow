@@ -9,14 +9,19 @@ use verbb\workflow\models\Review;
 use Craft;
 use craft\base\Component;
 use craft\base\Element;
+use craft\base\NestedElementInterface;
 use craft\elements\Entry;
+use craft\elements\User;
 use craft\errors\InvalidElementException;
+use craft\events\AuthorizationCheckEvent;
 use craft\events\CreateFieldLayoutFormEvent;
 use craft\events\DefineHtmlEvent;
 use craft\events\DraftEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
 use craft\helpers\ArrayHelper;
+use craft\helpers\ElementHelper;
+use craft\models\Site;
 
 use yii\web\ConflictHttpException;
 use yii\web\ForbiddenHttpException;
@@ -33,6 +38,7 @@ class Service extends Component
     private ?array $_draftApproval = null;
     private ?string $_entryActionLockName = null;
     private ?int $_expectedReviewId = null;
+    private array $_pendingSubmissions = [];
 
 
     // Public Methods
@@ -146,25 +152,12 @@ class Service extends Component
 
         // Disable auto-save for an entry that has been submitted. Only real way to do this.
         // A request action only bypasses the lock after the same server-side authorization used for the action itself.
-        if (!$actionAllowed && $event->sender->getIsDraft()) {
-            // Check to see if there's a matching pending (submitted) Workflow submission
-            $pendingSubmission = Submission::find()
-                ->ownerId($event->sender->getCanonicalId())
-                ->ownerSiteId($event->sender->siteId)
-                ->ownerDraftId($event->sender->draftId ?? ':empty:')
-                ->siteId($event->sender->siteId)
-                ->limit(1)
-                ->isComplete(false)
-                ->isPending(true)
-                ->one();
-
-            if (
-                $pendingSubmission !== null &&
-                $settings->lockDraftSubmissions &&
-                (!$currentUser || !Workflow::$plugin->getSubmissionPermissions()->canEditDraft($currentUser, $event->sender, $pendingSubmission))
-            ) {
-                $this->_denyEntrySave($event, Craft::t('workflow', 'Unable to edit entry once it has been submitted for review.'));
-            }
+        if (!$actionAllowed && $event->sender->getIsDraft() && $this->_isEntryLocked($event->sender)) {
+            $this->_denyEntrySave($event, Craft::t('workflow', 'Unable to edit entry once it has been submitted for review.'));
+        } elseif ($site = $this->_getSharedContentLockSite($event->sender)) {
+            $this->_denyEntrySave($event, Craft::t('workflow', 'Unable to edit content shared with {site} once it has been submitted for review there.', [
+                'site' => Craft::t('site', $site->getName()),
+            ]));
         }
 
         if ($action === 'save-submission') {
@@ -221,6 +214,8 @@ class Service extends Component
 
     public function onAfterSaveElement(ElementEvent $event): void
     {
+        $this->_pendingSubmissions = [];
+
         if (!($event->element instanceof Entry)) {
             return;
         }
@@ -318,6 +313,9 @@ class Service extends Component
             ->one();
 
         if (!$submission) {
+            // The draft is published on every site, so it can't skip the approval it's waiting for on another one
+            $this->_requireNoPendingSubmission($event->draft);
+
             $request = Craft::$app->getRequest();
 
             if ($request->getBodyParam('workflow-action') !== null || $request->getBodyParam('workflowReviewId') !== null) {
@@ -468,36 +466,40 @@ class Service extends Component
         }
     }
 
+    public function onAuthorizeNestedEntry(AuthorizationCheckEvent $event): void
+    {
+        $entry = $event->element;
+
+        if (!($entry instanceof Entry) || !$entry->fieldId) {
+            return;
+        }
+
+        // The request says which draft it's being edited in, and can leave that out
+        $roots = [];
+
+        foreach ([$entry->getOwner(), $entry->getPrimaryOwner()] as $owner) {
+            while ($owner instanceof NestedElementInterface && $owner->getOwner()) {
+                $owner = $owner->getOwner();
+            }
+
+            if ($owner instanceof Entry && $owner->getIsDraft()) {
+                $roots[$owner->id] = $owner;
+            }
+        }
+
+        foreach ($roots as $root) {
+            if ($this->_isEntryLocked($root, $event->user) || $this->_getSharedContentLockSite($entry, $root, $event->user)) {
+                $event->authorized = false;
+                $event->handled = true;
+
+                return;
+            }
+        }
+    }
+
     public function onCreateFieldLayoutForm(CreateFieldLayoutFormEvent $event)
     {
-        $settings = Workflow::$plugin->getSettings();
-
-        if (!($event->element instanceof Entry)) {
-            return;
-        }
-
-        if (!$settings->lockDraftSubmissions) {
-            return;
-        }
-
-        // Check to see if there's a matching pending (submitted) Workflow submission
-        $submission = Submission::find()
-            ->ownerId($event->element->getCanonicalId())
-            ->ownerSiteId($event->element->siteId)
-            ->ownerDraftId($event->element->draftId ?? ':empty:')
-            ->siteId($event->element->siteId)
-            ->limit(1)
-            ->isComplete(false)
-            ->isPending(true)
-            ->one();
-
-        if (!$submission) {
-            return;
-        }
-
-        $currentUser = Craft::$app->getUser()->getIdentity();
-
-        if (!$currentUser || !Workflow::$plugin->getSubmissionPermissions()->canEditDraft($currentUser, $event->element, $submission)) {
+        if ($event->element instanceof Entry && $this->_isEntryLocked($event->element)) {
             $event->static = true;
         }
     }
@@ -632,6 +634,134 @@ class Service extends Component
         }
 
         return $entry->siteId === $context['siteId'];
+    }
+
+    private function _requireNoPendingSubmission(Entry $draft): void
+    {
+        $this->_pendingSubmissions = [];
+
+        if ($this->_getPendingSubmissions($draft)) {
+            throw new ConflictHttpException(Craft::t('workflow', '“{title}” is still awaiting approval, so it can’t be published.', [
+                'title' => $draft->getUiLabel(),
+            ]));
+        }
+    }
+
+    private function _isEntryLocked(Entry $entry, ?User $user = null): bool
+    {
+        if (!Workflow::$plugin->getSettings()->lockDraftSubmissions) {
+            return false;
+        }
+
+        $user ??= Craft::$app->getUser()->getIdentity();
+
+        foreach ($this->_getPendingSubmissions($entry) as $submission) {
+            if ($submission->ownerSiteId === $entry->siteId) {
+                return !$user || !Workflow::$plugin->getSubmissionPermissions()->canEditDraft($user, $entry, $submission);
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns the site where a draft is awaiting approval, when saving it (or an entry nested in it) on its current site
+     * would change what was submitted there. Content that's translated separately can still be edited.
+     */
+    private function _getSharedContentLockSite(Entry $entry, ?Entry $draft = null, ?User $user = null): ?Site
+    {
+        $draft ??= $entry;
+
+        if (!Workflow::$plugin->getSettings()->lockDraftSubmissions || !$draft->getIsDraft() || $entry->mergingCanonicalChanges) {
+            return null;
+        }
+
+        $user ??= Craft::$app->getUser()->getIdentity();
+
+        foreach ($this->_getPendingSubmissions($draft) as $submission) {
+            if ($submission->ownerSiteId === $draft->siteId) {
+                continue;
+            }
+
+            $submitted = $this->_getStoredEntry($draft, $submission->ownerSiteId);
+
+            if (!$submitted || ($user && Workflow::$plugin->getSubmissionPermissions()->canEditDraft($user, $submitted, $submission))) {
+                continue;
+            }
+
+            if ($this->_changesSharedContent($entry, $submission->ownerSiteId)) {
+                return $submitted->getSite();
+            }
+        }
+
+        return null;
+    }
+
+    private function _changesSharedContent(Entry $entry, int $siteId): bool
+    {
+        $other = $this->_getStoredEntry($entry, $siteId);
+        $stored = $this->_getStoredEntry($entry, $entry->siteId);
+
+        if (!$other || !$stored) {
+            // A new nested entry is only shared when it's going to be added to the other site as well
+            return !$stored && in_array($siteId, array_column(ElementHelper::supportedSitesForElement($entry), 'siteId'), false);
+        }
+
+        foreach (['typeId', 'authorIds', 'postDate', 'expiryDate', 'enabled'] as $attribute) {
+            if ($entry->$attribute != $stored->$attribute) {
+                return true;
+            }
+        }
+
+        if ($entry->title !== $stored->title && $entry->getTitleTranslationKey() === $other->getTitleTranslationKey()) {
+            return true;
+        }
+
+        if ($entry->slug !== $stored->slug && $entry->getSlugTranslationKey() === $other->getSlugTranslationKey()) {
+            return true;
+        }
+
+        foreach ($entry->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+            if (
+                $entry->isFieldDirty($field->handle) &&
+                $field->getTranslationKey($entry) === $field->getTranslationKey($other) &&
+                $field->serializeValue($entry->getFieldValue($field->handle), $entry) != $field->serializeValue($stored->getFieldValue($field->handle), $stored)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function _getStoredEntry(Entry $entry, int $siteId): ?Entry
+    {
+        if (!$entry->id) {
+            return null;
+        }
+
+        return Entry::find()
+            ->id($entry->id)
+            ->siteId($siteId)
+            ->drafts(null)
+            ->provisionalDrafts(null)
+            ->status(null)
+            ->one();
+    }
+
+    /**
+     * Returns the submissions for an entry (or its draft) that are awaiting approval, on every site.
+     */
+    private function _getPendingSubmissions(Entry $entry): array
+    {
+        // Each nested entry in the editor is checked, so look them up once
+        return $this->_pendingSubmissions[$entry->getCanonicalId() . ':' . $entry->draftId] ??= Submission::find()
+            ->ownerId($entry->getCanonicalId())
+            ->ownerDraftId($entry->draftId ?? ':empty:')
+            ->siteId('*')
+            ->isComplete(false)
+            ->isPending(true)
+            ->all();
     }
 
     private function _renderEntrySidebarPanel($entry, $template): ?string

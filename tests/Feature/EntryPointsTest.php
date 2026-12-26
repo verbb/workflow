@@ -75,3 +75,45 @@ it('rejects unsupported bulk statuses', function() {
     expect($result['exception']['class'] ?? null)->toBe(yii\web\BadRequestHttpException::class);
     expect(workflowInspect($fixture)['submission']['reviewCount'])->toBe(1);
 });
+
+it('does not publish a draft through another site while it awaits approval', function(string $user, array $body) {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft');
+    $result = workflowRequest(['route' => 'elements/apply-draft', 'target' => $fixture['target'], 'siteId' => $f['sites'][1], 'user' => $user, 'body' => $body]);
+
+    expect($result['exception']['class'] ?? null)->toBe(yii\web\ConflictHttpException::class);
+    expect($result['exception']['message'])->toContain('is still awaiting approval');
+
+    $after = workflowInspect($fixture);
+    expect($after['draftExists'])->toBeTrue();
+    expect($after['canonical'])->toBe($fixture['canonical']);
+    expect($after['submission']['pending'])->toBeTrue();
+
+    // It can still be approved on the site it was submitted on.
+    workflowAssertSuccess(workflowApprove($fixture));
+    expect(workflowInspect($fixture)['canonical']['summary'])->toBe('Revised summary');
+})->with([
+    'someone without a Workflow role' => ['canonicalEditor', []],
+    'an admin' => ['admin', []],
+]);
+
+it('does not approve a submission through another site', function(string $user) {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft');
+    $result = workflowRequest(['route' => 'elements/apply-draft', 'target' => $fixture['target'], 'siteId' => $f['sites'][1], 'user' => $user, 'body' => ['workflow-action' => 'approve-submission']]);
+
+    expect($result['response']['errors'] ?? [])->not->toBeEmpty();
+
+    $after = workflowInspect($fixture);
+    expect($after['draftExists'])->toBeTrue();
+    expect($after['canonical'])->toBe($fixture['canonical']);
+    expect($after['submission']['pending'])->toBeTrue();
+})->with(['canonicalEditor', 'publisher']);
+
+it('publishes a draft that isn’t awaiting approval through any site', function() {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowRequest(['fixture' => 'draft', 'siteId' => $f['sites'][0], 'user' => 'editor', 'author' => 'editor']);
+    $result = workflowRequest(['route' => 'elements/apply-draft', 'target' => $fixture['target'], 'siteId' => $f['sites'][1], 'user' => 'admin']);
+    workflowAssertSuccess($result);
+    expect($result['canonical']['summary'])->toBe('Revised summary');
+});

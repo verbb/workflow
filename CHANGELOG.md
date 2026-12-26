@@ -9,6 +9,8 @@
 
 ### Changed
 - Changed the notes field in the entry sidebar to grow as editors, reviewers and publishers type. ([#825](https://github.com/verbb/workflow/issues/825))
+- Changed drafts awaiting approval on one site to no longer be publishable from another site until they’re approved.
+- Changed **Lock Draft Submissions** to also lock nested entries, and content that other sites share with a submitted entry. Content that’s translated separately for each site can still be edited.
 
 ### Fixed
 - Fixed the Role condition for submissions not matching anything when set to Reviewer. Custom sources already saved with it now work without being saved again.

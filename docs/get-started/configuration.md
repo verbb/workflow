@@ -68,7 +68,11 @@ An array for whether publishers are required to enter a note in their submission
 
 **Type:** `bool` · **Default:** `true`
 
-Whether an entry should be locked for editing after it‘s been submitted for review.
+Whether an entry should be locked for editing after it‘s been submitted for review. This includes the entries nested in it, such as those in a Matrix field.
+
+On a multi-site install, a submission is for one site. The entry can still be edited on its other sites, apart from content they share with the submitted one, such as a field that isn't translated.
+
+Whatever this is set to, a draft that's awaiting approval on one site can't be published from another.
 :::
 
 

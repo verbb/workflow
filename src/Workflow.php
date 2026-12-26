@@ -286,6 +286,9 @@ class Workflow extends Plugin
 
         Event::on(Entry::class, Entry::EVENT_DEFINE_SIDEBAR_HTML, [$this->getService(), 'renderEntrySidebar']);
 
+        Event::on(Elements::class, Elements::EVENT_AUTHORIZE_SAVE, [$this->getService(), 'onAuthorizeNestedEntry']);
+        Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE, [$this->getService(), 'onAuthorizeNestedEntry']);
+
         Event::on(FieldLayout::class, FieldLayout::EVENT_CREATE_FORM, [$this->getService(), 'onCreateFieldLayoutForm']);
     }
 
