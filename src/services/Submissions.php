@@ -477,6 +477,63 @@ class Submissions extends Component
         $this->_sendApprovalNotifications($entry, $submission, $review, true);
     }
 
+    /**
+     * Approves another site's submission for a draft that's being applied, because Craft publishes the draft there too. The review
+     * says which site it was approved on. Returns null if it's no longer waiting for approval.
+     */
+    public function approveSubmissionForOtherSite(Entry $entry, Submission $submission, Submission $approvedSubmission, int $draftElementId): ?Review
+    {
+        $submission = Submission::find()->id($submission->id)->siteId($submission->ownerSiteId)->status(null)->isComplete(false)->isPending(true)->one();
+
+        if (!$submission) {
+            return null;
+        }
+
+        // It might have been deleted for that site since it was submitted, so there's only the submitted content to record.
+        $draft = Entry::find()->id($draftElementId)->siteId($submission->ownerSiteId)->drafts(null)->provisionalDrafts(null)->status(null)->one();
+        $data = $draft ? Workflow::$plugin->getContent()->getRevisionData($draft) : ($submission->getLastReview()?->data ?? []);
+        unset($data['reviewerGroupUid']);
+
+        $reviewNotes = $this->reviewNotes;
+        $this->reviewNotes = Craft::t('workflow', 'The same draft was approved on {site}.', [
+            'site' => Craft::t('site', $approvedSubmission->getOwnerSite()->getName()),
+        ]);
+
+        try {
+            $review = $this->createReview($submission, $entry);
+        } finally {
+            $this->reviewNotes = $reviewNotes;
+        }
+
+        $review->elementSiteId = $submission->ownerSiteId;
+        $review->draftId = null;
+        $review->data = array_merge($data, ['draftId' => null]);
+
+        if (!$this->_approveSubmission($entry, $submission, $review)) {
+            // The page goes back to the submission that was being approved, and not this one
+            Craft::$app->getUrlManager()->setRouteParams(['submission' => null, 'review' => null]);
+
+            throw new InvalidElementException($entry, Craft::t('workflow', 'Could not approve and publish.'));
+        }
+
+        $review->setSubmission($submission);
+
+        return $review;
+    }
+
+    public function finalizeOtherSiteSubmission(Entry $entry, Review $review): void
+    {
+        $submission = $review->getSubmission();
+        $submission->clearReviews();
+        $submission->clearDraft();
+        $submission->clearOwner();
+
+        // The published author email and the notice are for the whole entry, so they've already been sent.
+        if (Workflow::$plugin->getSettings()->editorNotifications) {
+            Workflow::$plugin->getEmails()->sendEditorNotificationEmail($submission, $review, $submission->getOwner() ?? $entry);
+        }
+    }
+
     public function createReview(Submission $submission, ElementInterface $entry): Review
     {
         $currentUser = Craft::$app->getUser()->getIdentity();
@@ -692,11 +749,17 @@ class Submissions extends Component
             $transaction = Craft::$app->getDb()->beginTransaction();
 
             try {
-                $entry->enabled = true;
-                $entry->enabledForSite = true;
+                $isDisabled = !$entry->enabled || !$entry->getEnabledForSite();
+
+                if (!$isDisabled || !$this->_isTakenOffline($entry, $currentSubmission)) {
+                    $entry->enabled = true;
+                    $entry->enabledForSite = true;
+                    $isDisabled = false;
+                }
+
                 $entry->setScenario(Element::SCENARIO_LIVE);
 
-                if (!Craft::$app->getElements()->saveElement($entry)) {
+                if (!$isDisabled && !Craft::$app->getElements()->saveElement($entry)) {
                     $transaction->rollBack();
 
                     return false;
@@ -725,6 +788,40 @@ class Submissions extends Component
         }
 
         return $success;
+    }
+
+    /**
+     * Returns whether a disabled entry has been live before, for a submission that doesn't say if it was for the entry or for a
+     * draft. Submissions from before Workflow 3.0.22 lost that when their draft was deleted, and approving one of those can't put
+     * an entry back online.
+     */
+    private function _isTakenOffline(Entry $entry, Submission $submission): bool
+    {
+        $reviews = $submission->getReviews();
+        $submitted = end($reviews) ?: null;
+
+        foreach ($reviews as $review) {
+            // Later reviews are for whatever was there to review, so go by what was submitted
+            if ($review->role === Review::ROLE_EDITOR && $review->status !== Review::STATUS_REVOKED) {
+                $submitted = $review;
+
+                break;
+            }
+        }
+
+        $data = $submitted?->data ?? [];
+
+        if (!$submitted || array_key_exists('draftId', $data)) {
+            return false;
+        }
+
+        // The submitted status could be a deleted draft's, or from before the entry was first published
+        return ($data['enabled'] ?? true) || Entry::find()
+            ->revisionOf($entry->id)
+            ->siteId($entry->siteId)
+            ->status(null)
+            ->andWhere(['elements.enabled' => true, 'elements_sites.enabled' => true])
+            ->exists();
     }
 
     private function _approveSubmission(ElementInterface $entry, Submission $submission, Review $review): bool

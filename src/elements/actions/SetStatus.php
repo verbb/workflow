@@ -2,6 +2,7 @@
 namespace verbb\workflow\elements\actions;
 
 use verbb\workflow\Workflow;
+use verbb\workflow\elements\Submission;
 use verbb\workflow\models\Review;
 
 use Craft;
@@ -51,10 +52,10 @@ class SetStatus extends BaseSetStatus
         $submissionsService = Workflow::$plugin->getSubmissions();
 
         $submissions = $query->all();
-        $failCount = 0;
-        $notesRequired = false;
+        $failedIds = [];
+        $notesRequiredIds = [];
+        $otherSubmissionIds = [];
         $approvedOwnerIds = [];
-        $hasOtherSubmissions = false;
 
         $currentUser = Craft::$app->getUser()->getIdentity();
 
@@ -67,15 +68,15 @@ class SetStatus extends BaseSetStatus
             }
 
             if (!Workflow::$plugin->getSubmissionPermissions()->canChangeStatus($currentUser, $submission, $this->status)) {
-                $failCount++;
+                $failedIds[] = $submission->id;
 
                 continue;
             }
 
             // There's nowhere to add notes here, so these have to be approved from the submission or entry.
             if ($this->status === Review::STATUS_APPROVED && Workflow::$plugin->getSettings()->getPublisherNotesRequired($submission->getOwnerSite())) {
-                $notesRequired = true;
-                $failCount++;
+                $notesRequiredIds[] = $submission->id;
+                $failedIds[] = $submission->id;
 
                 continue;
             }
@@ -83,8 +84,8 @@ class SetStatus extends BaseSetStatus
             // Craft records what a draft changed on its entry once the request has ended. Applying another draft of that entry
             // before then would put back the old content.
             if ($this->status === Review::STATUS_APPROVED && in_array($submission->ownerId, $approvedOwnerIds, true)) {
-                $hasOtherSubmissions = true;
-                $failCount++;
+                $otherSubmissionIds[] = $submission->id;
+                $failedIds[] = $submission->id;
 
                 continue;
             }
@@ -99,7 +100,7 @@ class SetStatus extends BaseSetStatus
             }
 
             if (!$success) {
-                $failCount++;
+                $failedIds[] = $submission->id;
 
                 continue;
             }
@@ -110,7 +111,17 @@ class SetStatus extends BaseSetStatus
             $submission->clearReviews();
         }
 
-        if ($notesRequired) {
+        // Approving a draft also approves its submissions on other sites, which could have been tried first
+        if ($failedIds && $approvedOwnerIds && $this->status === Review::STATUS_APPROVED) {
+            $approvedIds = Submission::find()->id($failedIds)->siteId(Craft::$app->getSites()->getAllSiteIds(true))->unique()->status(Review::STATUS_APPROVED)->isComplete(true)->ids();
+            $failedIds = array_diff($failedIds, $approvedIds);
+            $notesRequiredIds = array_diff($notesRequiredIds, $approvedIds);
+            $otherSubmissionIds = array_diff($otherSubmissionIds, $approvedIds);
+        }
+
+        $failCount = count($failedIds);
+
+        if ($notesRequiredIds) {
             $this->setMessage(Craft::t('workflow', 'Notes are required to approve. Open each submission to add them.'));
 
             return $failCount !== count($submissions);
@@ -127,7 +138,7 @@ class SetStatus extends BaseSetStatus
             return false;
         }
 
-        if ($hasOtherSubmissions) {
+        if ($otherSubmissionIds) {
             $this->setMessage(Craft::t('workflow', 'Some entries have more than one submission. Approve again to publish the next one.'));
         } elseif ($failCount !== 0) {
             $this->setMessage(Craft::t('workflow', 'Status updated, with some failures due to validation errors.'));

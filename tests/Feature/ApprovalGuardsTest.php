@@ -110,6 +110,127 @@ it('approves a new entry that is also waiting for another site’s publisher', f
     expect($approved['canonical']['status'])->toBe('live');
 })->with(['enabled' => [true], 'disabled' => [false]])->with(['submission', 'entry'])->with(['blank', 'created']);
 
+it('approves the other site’s submission when the same draft is approved', function(string $kind, int $site, string $method) {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $users = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['users'];
+    $context = ['separateSitePublisher' => true];
+    $submitted = [workflowSubmission($kind, context: $context)];
+    $submitted[] = workflowRequest(['context' => $context, 'route' => 'elements/save-draft', 'target' => ['siteId' => $sites[1]] + $submitted[0]['target'], 'siteId' => $sites[1], 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission', 'fields' => ['localizedSummary' => 'Submitted French content']]]);
+    expect($submitted[1]['submission']['status'])->toBe('pending');
+    $submitted[1]['context'] = $context;
+    [$fixture, $other] = $site ? array_reverse($submitted) : $submitted;
+    $publisher = $site ? 'secondaryPublisher' : 'publisher';
+    $fixture['context'] = $context + ['notifications' => ['reviewerNotifications' => false, 'publisherNotifications' => false]];
+
+    $approved = match ($method) {
+        'entry' => workflowApprove($fixture, overrides: ['user' => $publisher]),
+        'submission' => workflowStatus($fixture, overrides: ['user' => $publisher]),
+        'mcp' => workflowMcp('workflow_submissions_approve', ['submissionId' => $fixture['submission']['id'], 'notes' => 'For this site only'], $publisher, $fixture),
+        // Craft's own button, with and without the section turned on.
+        'apply' => workflowApprove($fixture, overrides: ['user' => $publisher, 'body' => ['workflow-action' => null]]),
+        'section off' => workflowApprove(array_replace($fixture, ['context' => $fixture['context'] + ['enabledSections' => []]]), overrides: ['user' => $publisher, 'body' => ['workflow-action' => null]]),
+    };
+    workflowAssertSuccess($approved);
+    expect($approved['submission']['status'])->toBe('approved');
+    // The editor hears about each submission, and the author hears once, unless the entry is still off on that site.
+    expect(workflowRecipients($approved))->toBe(array_fill(0, $approved['canonical']['status'] === 'live' ? 3 : 2, 'editor@example.test'));
+
+    $result = workflowInspect($other);
+    expect($result['submission']['complete'])->toBeTrue();
+    expect($result['submission']['pending'])->toBeFalse();
+    expect($result['submission']['status'])->toBe('approved');
+    expect($result['submission']['reviewCount'])->toBe(2);
+    expect($result['history'][0]['userId'])->toBe($users[$publisher]);
+    expect($result['history'][0]['role'])->toBe('publisher');
+    expect($result['history'][0]['notes'])->toBe('The same draft was approved on ' . Craft::$app->getSites()->getSiteById($fixture['target']['siteId'])->getName() . '.');
+    expect($result['history'][0]['data']['draftId'])->toBeNull();
+    // What's recorded is the content of the submission's own site.
+    expect(array_diff_key($result['history'][0]['data'], array_flip(['draftId', 'enabled', 'postDate', 'siteStatuses'])))->toEqual(array_diff_key($result['history'][1]['data'], array_flip(['draftId', 'enabled', 'postDate', 'siteStatuses'])));
+})->with(['draft', 'cp'])->with(['from the first site' => 0, 'from the second site' => 1])->with(['submission', 'entry', 'mcp', 'apply', 'section off']);
+
+it('approves every submission for a draft when a site has more than one', function() {
+    // Older versions let a draft be submitted again while it was already waiting.
+    $fixture = workflowSubmission('draft');
+    $first = verbb\workflow\elements\Submission::find()->id($fixture['submission']['id'])->siteId($fixture['target']['siteId'])->status(null)->one();
+    $second = new verbb\workflow\elements\Submission(['ownerId' => $first->ownerId, 'ownerSiteId' => $first->ownerSiteId, 'siteId' => $first->siteId, 'isPending' => true, 'isComplete' => false]);
+    expect(Craft::$app->getElements()->saveElement($second))->toBeTrue();
+    $review = new verbb\workflow\models\Review(array_diff_key($first->getLastReview()->getAttributes(null, ['notes']), array_flip(['id', 'uid', 'dateCreated', 'dateUpdated'])));
+    $review->submissionId = $second->id;
+    expect(verbb\workflow\Workflow::$plugin->getReviews()->saveReview($review))->toBeTrue();
+
+    $approved = workflowStatus($fixture);
+    workflowAssertSuccess($approved);
+    expect($approved['submission']['status'])->toBe('approved');
+    $second = verbb\workflow\elements\Submission::find()->id($second->id)->siteId($first->siteId)->status(null)->one();
+    expect($second->isComplete)->toBeTrue();
+    expect($second->getStatus())->toBe('approved');
+});
+
+it('approves nothing when the other site’s submission can’t be saved', function(string $method) {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $fixture = workflowSubmission('draft');
+    $other = workflowRequest(['route' => 'elements/save-draft', 'target' => ['siteId' => $sites[1]] + $fixture['target'], 'siteId' => $sites[1], 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission']]);
+    $refused = ['context' => ['refusedSubmission' => $other['submission']['id'], 'notifications' => true]];
+    $result = $method === 'entry' ? workflowApprove($fixture, overrides: $refused) : workflowStatus($fixture, overrides: $refused);
+    expect($result['submission']['status'])->toBe('pending');
+    expect($result['submission']['reviewCount'])->toBe(1);
+    expect($result['canonical']['summary'])->toBe('Original summary');
+    expect($result['draftExists'])->toBeTrue();
+    expect($result['mail'])->toBe([]);
+    expect(workflowInspect($other)['submission']['pending'])->toBeTrue();
+    // Nothing is left behind to stop the next attempt.
+    workflowAssertSuccess(workflowStatus($fixture));
+    expect(workflowInspect($other)['submission']['status'])->toBe('approved');
+})->with(['submission', 'entry']);
+
+it('leaves a rejected submission on another site when the same draft is approved', function() {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $fixture = workflowSubmission('draft');
+    $other = workflowRequest(['route' => 'elements/save-draft', 'target' => ['siteId' => $sites[1]] + $fixture['target'], 'siteId' => $sites[1], 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission']]);
+    workflowAssertSuccess(workflowStatus($other, 'rejected'));
+    workflowAssertSuccess(workflowStatus($fixture));
+    $result = workflowInspect($other);
+    expect($result['submission']['status'])->toBe('rejected');
+    expect($result['submission']['reviewCount'])->toBe(2);
+});
+
+it('approves the other site’s submission after the draft was deleted for that site', function() {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $context = ['propagation' => 'custom', 'enabledSections' => '*'];
+    $draft = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor', 'siteId' => $sites[0], 'context' => $context + ['addedSite' => $sites[1]]]);
+    $submit = fn(int $siteId) => workflowRequest(['context' => $context, 'route' => 'elements/save-draft', 'target' => ['siteId' => $siteId] + $draft['target'], 'siteId' => $siteId, 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission']]) + ['context' => $context];
+    $other = $submit($sites[1]);
+    expect($other['submission']['status'])->toBe('pending');
+    Craft::$app->getDb()->createCommand()->delete(craft\db\Table::ELEMENTS_SITES, ['elementId' => $draft['target']['elementId'], 'siteId' => $sites[1]])->execute();
+    $fixture = $submit($sites[0]);
+    $approved = workflowStatus($fixture, overrides: ['user' => 'admin']);
+    workflowAssertSuccess($approved);
+    expect($approved['submission']['status'])->toBe('approved');
+    expect($approved['localizations'])->toHaveCount(1);
+    // The entry was never on that site, so its own copy of the submission is all there is.
+    $submission = verbb\workflow\elements\Submission::find()->id($other['submission']['id'])->siteId('*')->status(null)->one();
+    [$latest, $submitted] = array_values($submission->getReviews());
+    expect($submission->isComplete)->toBeTrue();
+    expect($latest->status)->toBe('approved');
+    expect($latest->elementSiteId)->toBe($sites[1]);
+    expect($latest->data)->toEqual(['draftId' => null] + $submitted->data);
+});
+
+it('approves both sites’ submissions for a draft in one bulk action', function(string $user) {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    // One of these comes first in the list, and the last two people can each only approve their own site's.
+    $context = $user === 'admin' ? [] : ['separateSitePublisher' => true];
+    $fixture = workflowSubmission('draft', context: $context);
+    $other = workflowRequest(['context' => $context, 'route' => 'elements/save-draft', 'target' => ['siteId' => $sites[1]] + $fixture['target'], 'siteId' => $sites[1], 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission']]);
+    $result = workflowBulk([$fixture, $other], 'approved', $user, $context);
+    expect($result['exception'] ?? null)->toBeNull();
+    expect($result['response']['message'])->toBe('Statuses updated.');
+    foreach ([$fixture, $other] as $submission) {
+        expect(workflowInspect($submission)['submission']['status'])->toBe('approved');
+        expect(workflowInspect($submission)['submission']['reviewCount'])->toBe(2);
+    }
+})->with(['admin', 'publisher', 'secondaryPublisher']);
+
 it('does not approve a draft that clears a required field on another site', function() {
     $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
     $fixture = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor', 'siteId' => $sites[0]]);

@@ -47,13 +47,15 @@ function workflowRace(array $fixture, array $actions): array
     try {
         foreach ($actions as $index => $decision) {
             $action = is_array($decision) ? $decision['action'] : $decision;
+            // Each request can be for a different submission of the same entry.
+            $submitted = is_array($decision) ? ($decision['fixture'] ?? $fixture) : $fixture;
             $actor = is_array($decision) ? $decision['user'] : 'publisher';
             $requests[] = workflowStartRequest([
-                'target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'],
-                'context' => $fixture['context'] ?? [], 'user' => $actor,
+                'target' => $submitted['target'], 'siteId' => $submitted['target']['siteId'],
+                'context' => $submitted['context'] ?? [], 'user' => $actor,
                 'barrier' => ['directory' => $directory, 'index' => $index],
-                'route' => $fixture['target']['draftId'] ? (in_array($action, ['approve-submission', 'approve-apply-submission']) ? 'elements/apply-draft' : 'elements/save-draft') : 'elements/save',
-                'body' => ['enabled' => $fixture['entry']['enabled'], 'enabledForSite' => $fixture['entry']['enabledForSite'], 'workflow-action' => $action, 'submissionId' => $fixture['submission']['id'], 'workflowReviewId' => $fixture['submission']['reviewId'], 'workflowNotes' => 'Concurrent decision'],
+                'route' => $submitted['target']['draftId'] ? (in_array($action, ['approve-submission', 'approve-apply-submission']) ? 'elements/apply-draft' : 'elements/save-draft') : 'elements/save',
+                'body' => ['enabled' => $submitted['entry']['enabled'], 'enabledForSite' => $submitted['entry']['enabledForSite'], 'workflow-action' => $action, 'submissionId' => $submitted['submission']['id'], 'workflowReviewId' => $submitted['submission']['reviewId'], 'workflowNotes' => 'Concurrent decision'],
             ]);
         }
         workflowWaitForFiles(array_map(fn($index) => "$directory/ready-$index", array_keys($actions)));

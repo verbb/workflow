@@ -117,6 +117,38 @@ it('publishes new entries when their submission is approved', function(int $site
     'an expiry date that has passed' => [['expiryDate' => '2020-01-01 10:00'], 'expired'],
 ]);
 
+it('does not turn an entry back on for a submission that could be for a deleted draft', function(string $kind, bool $wasEnabled, bool $expected, string $attribute) {
+    // Before 3.0.22, a submission whose draft was deleted looks the same as one for the entry itself.
+    $fixture = workflowSubmission($kind);
+    $review = verbb\workflow\Workflow::$plugin->getReviews()->getReviewById($fixture['submission']['reviewId']);
+    $review->data['enabled'] = $wasEnabled;
+    expect(verbb\workflow\Workflow::$plugin->getReviews()->saveReview($review))->toBeTrue();
+    workflowAssertSuccess(workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'alter' => 'attributes', 'attributes' => ['enabled' => true, 'enabledForSite' => true, $attribute => false]]));
+    $result = workflowStatus($fixture);
+    workflowAssertSuccess($result);
+    expect($result['submission']['status'])->toBe('approved');
+    expect($result['submission']['complete'])->toBeTrue();
+    expect($result['canonical'][$attribute])->toBe($expected);
+    expect($result['canonical']['status'] === 'live')->toBe($expected);
+})->with([
+    'before 3.0.22, turned off since' => ['legacy', true, false],
+    'before 3.0.22, submitted disabled' => ['legacy', false, true],
+    'since 3.0.22' => ['canonical', true, true],
+])->with(['enabled', 'enabledForSite']);
+
+it('does not put an entry back online for an old submission made while it was disabled', function() {
+    $fixture = workflowSubmission('legacy');
+    $save = fn(bool $enabled) => workflowAssertSuccess(workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'alter' => 'attributes', 'attributes' => ['enabled' => $enabled], 'endRequest' => true]));
+    // It was published without its approval, and later taken down.
+    $save(true);
+    Craft::$app->getRevisions()->createRevision(craft\elements\Entry::find()->id($fixture['target']['canonicalId'])->siteId($fixture['target']['siteId'])->status(null)->one(), force: true);
+    $save(false);
+    $result = workflowStatus($fixture);
+    workflowAssertSuccess($result);
+    expect($result['submission']['status'])->toBe('approved');
+    expect($result['canonical']['enabled'])->toBeFalse();
+});
+
 it('keeps a draft of an existing entry disabled when its submission is approved', function() {
     $fixture = workflowSubmission('draft');
     $disabled = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'alter' => 'attributes', 'attributes' => ['enabled' => false]]);

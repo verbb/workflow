@@ -74,7 +74,7 @@ On a multi-site install, a submission is for one site. The entry can still be ed
 
 Drafts aren't locked while their section isn't one of the `enabledSections`, or the site they were submitted on doesn't have both an editor and a publisher group.
 
-Whatever this is set to, a draft that's awaiting approval on one site can't be published from another, unless its section isn't one of the `enabledSections`.
+Whatever this is set to, a draft that's awaiting approval on one site can't be published from another, unless its section isn't one of the `enabledSections`. If the same draft is awaiting approval on both sites, approving either submission publishes it on both and approves the other one.
 :::
 
 

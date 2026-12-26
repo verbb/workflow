@@ -434,17 +434,33 @@ class Service extends Component
         $submissionsService = Workflow::$plugin->getSubmissions();
         $expectedReviewId = $isOtherSubmission ? $submissionsService->getLatestReviewId($submission) : $this->_getExpectedReviewId($submission);
         $lockName = $submissionsService->getTransitionLockName($submission, $event->draft);
+        $getLockName = fn(Submission $pending) => $submissionsService->getTransitionLockName($pending, $event->draft);
+        $lockNames = [];
         $mutex = Craft::$app->getMutex();
 
-        if (!$mutex->acquire($lockName, Submissions::TRANSITION_LOCK_TIMEOUT)) {
-            throw new ConflictHttpException('This Workflow submission is already being updated.');
-        }
+        // Craft publishes the draft on every site, which also completes what was submitted for it on the others. A site can have more
+        // than one, which share a lock. Two people approving it on different sites have to take them in the same order, or they'd
+        // wait for each other.
+        $neededLockNames = array_unique([$lockName, ...array_map($getLockName, $this->_getOtherPendingSubmissions($event->draft, $submission))]);
+        sort($neededLockNames);
 
         try {
+            foreach ($neededLockNames as $name) {
+                if (!$mutex->acquire($name, Submissions::TRANSITION_LOCK_TIMEOUT)) {
+                    throw new ConflictHttpException('This Workflow submission is already being updated.');
+                }
+
+                $lockNames[] = $name;
+            }
+
             // Re-read after serialization so a concurrent transition cannot apply the same stage twice.
             $submission = $this->_getDraftSubmission($event->draft);
+            $otherSubmissions = $submission ? $this->_getOtherPendingSubmissions($event->draft, $submission) : [];
 
-            if (!$submission || $submissionsService->getLatestReviewId($submission) !== $expectedReviewId) {
+            // It could also have been submitted on another site while this was waiting.
+            $isLocked = !array_diff(array_map($getLockName, $otherSubmissions), $lockNames);
+
+            if (!$submission || !$isLocked || $submissionsService->getLatestReviewId($submission) !== $expectedReviewId) {
                 throw new ConflictHttpException('This Workflow submission changed before the draft could be applied.');
             }
 
@@ -508,10 +524,15 @@ class Service extends Component
                 'dateLastMerged' => $event->draft->dateLastMerged,
                 'expectedReviewId' => $expectedReviewId,
                 'lockName' => $lockName,
+                'lockNames' => $lockNames,
+                'otherSubmissions' => $otherSubmissions,
+                'otherReviews' => [],
                 'approved' => false,
             ];
         } catch (Throwable $e) {
-            $mutex->release($lockName);
+            foreach ($lockNames as $name) {
+                $mutex->release($name);
+            }
 
             throw $e;
         }
@@ -571,13 +592,21 @@ class Service extends Component
             return;
         }
 
+        $submissionsService = Workflow::$plugin->getSubmissions();
+
         try {
-            $approved = Workflow::$plugin->getSubmissions()->approveSubmissionForApplication(
+            $approved = $submissionsService->approveSubmissionForApplication(
                 $event->element,
                 $context['submission'],
                 $context['review'],
                 $context['expectedReviewId'],
             );
+
+            if ($approved) {
+                foreach ($context['otherSubmissions'] as $otherSubmission) {
+                    $this->_draftApproval['otherReviews'][] = $submissionsService->approveSubmissionForOtherSite($event->element, $otherSubmission, $context['submission'], $context['draftElementId']);
+                }
+            }
         } catch (Throwable $e) {
             $this->_releaseDraftApprovalLock($context);
             $this->_draftApproval = null;
@@ -623,6 +652,10 @@ class Service extends Component
                 $context['submission'],
                 $context['review'],
             );
+
+            foreach (array_filter($context['otherReviews']) as $otherReview) {
+                Workflow::$plugin->getSubmissions()->finalizeOtherSiteSubmission($event->canonical, $otherReview);
+            }
         } finally {
             $this->_releaseDraftApprovalLock($context);
         }
@@ -1069,6 +1102,14 @@ class Service extends Component
         return $this->_pendingSubmissions[$key];
     }
 
+    private function _getOtherPendingSubmissions(Entry $draft, Submission $submission): array
+    {
+        // These can be decided by someone else at any time.
+        $this->_pendingSubmissions = [];
+
+        return array_values(array_filter($this->_getPendingSubmissions($draft), fn(Submission $other) => $other->id !== $submission->id));
+    }
+
     private function _renderEntrySidebarPanel($entry, $template): ?string
     {
         $settings = Workflow::$plugin->getSettings();
@@ -1243,8 +1284,10 @@ class Service extends Component
     {
         $mutex = Craft::$app->getMutex();
 
-        if ($mutex->isAcquired($context['lockName'])) {
-            $mutex->release($context['lockName']);
+        foreach ($context['lockNames'] as $lockName) {
+            if ($mutex->isAcquired($lockName)) {
+                $mutex->release($lockName);
+            }
         }
     }
 }

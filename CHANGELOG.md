@@ -21,6 +21,7 @@
 - Changed the `workflowNotes` template variable to hold notes as they were typed after a front-end entry fails to save. Remove the `raw` filter from templates that print it.
 - Changed the published author notification to no longer be sent when an entry is disabled or expired after its approval.
 - Changed approving multiple submissions for the same entry at once to approve one at a time, so that earlier changes aren’t lost.
+- Changed approving a draft to also approve its pending submissions on other sites, because Craft publishes a draft on every site. Their history says which site it was approved on. They were previously left pending for good.
 - Changed rejected submissions so that another editor who can save the draft can resubmit them, once the original editor’s account has been deleted.
 - Changed the Workflow Submissions widget to show every submission when its limit is blank. If a widget’s limit was cleared before this update, clear it again.
 - Changed the setup checklist to say that user groups come with Craft Pro, on editions without them.
@@ -42,6 +43,7 @@
 - Fixed approving a draft overwriting newer live edits, when the draft had been opened on another site while it was locked.
 - Fixed an error when approving a draft that was submitted from a site its live entry wasn’t on yet.
 - Fixed drafts submitted before Workflow 3.0.6 not being able to be approved, revoked or resubmitted.
+- Fixed entries that had been taken offline being published again when approving a submission from before Workflow 3.0.22 whose draft had been deleted. The entry now stays disabled.
 - Fixed Approve and Publish ignoring changes to an entry’s status for other sites.
 - Fixed entries being left pending when they were approved without a post date.
 - Fixed entries with the same title getting the same URL on other sites when approved from the Submissions index or edit page.

@@ -20,6 +20,11 @@ if (array_key_exists('reviewStages', $context)) {
 if (isset($context['reviewGroups'])) {
     $settings->reviewerUserGroups[$siteUid] = array_map(fn($handle) => [$f['groups'][$handle]], $context['reviewGroups']);
 }
+if (isset($context['refusedSubmission'])) {
+    yii\base\Event::on(verbb\workflow\elements\Submission::class, craft\base\Element::EVENT_BEFORE_SAVE, function($event) use ($context) {
+        $event->isValid = $event->sender->id !== $context['refusedSubmission'];
+    });
+}
 if ($context['createdPostDate'] ?? false) {
     // Before 5.10, Craft treated a new entry's post date as blank while it was the time it was created, and filled it in when saving.
     yii\base\Event::on(craft\elements\Entry::class, craft\elements\Entry::EVENT_BEFORE_SAVE, function($event) {
