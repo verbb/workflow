@@ -20,6 +20,7 @@ use craft\console\Controller as ConsoleController;
 use craft\console\controllers\ResaveController;
 use craft\controllers\AppController;
 use craft\controllers\ElementIndexesController;
+use craft\controllers\ElementsController;
 use craft\controllers\ElementSearchController;
 use craft\controllers\ElementSelectorModalsController;
 use craft\controllers\RelationalFieldsController;
@@ -56,7 +57,7 @@ class Workflow extends Plugin
 
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
-    public string $schemaVersion = '2.6.3';
+    public string $schemaVersion = '2.6.4';
     public string $minVersionRequired = '1.7.0';
 
 
@@ -291,6 +292,7 @@ class Workflow extends Plugin
         Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, [$this->getService(), 'onAfterSaveElement']);
 
         Event::on(Entry::class, Entry::EVENT_DEFINE_SIDEBAR_HTML, [$this->getService(), 'renderEntrySidebar']);
+        Event::on(ElementsController::class, ElementsController::EVENT_DEFINE_EDITOR_CONTENT, [$this->getService(), 'onDefineEditorContent']);
 
         Event::on(Elements::class, Elements::EVENT_AUTHORIZE_SAVE, [$this->getService(), 'onAuthorizeNestedEntry']);
         Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE, [$this->getService(), 'onAuthorizeNestedEntry']);

@@ -23,6 +23,15 @@ it('filters completed and pending flags independently including false values', f
     expect($query()->status('rejected')->ids())->toBe([$ids[1]]);
 });
 
+it('finds submissions waiting for a publisher as pending', function() {
+    $reviewed = workflowAction(workflowSubmission('draft', context: ['reviewStages' => 1]), 'approve-review', 'reviewerOne');
+    workflowAssertSuccess($reviewed);
+    $published = workflowApprove(workflowSubmission('draft'));
+    workflowAssertSuccess($published);
+    $ids = [$reviewed['submission']['id'], $published['submission']['id']];
+    expect(Submission::find()->id($ids)->siteId($reviewed['target']['siteId'])->status('pending')->ids())->toBe([$ids[0]]);
+});
+
 it('combines editor reviewer and publisher filters', function() {
     $fixture = workflowSubmission('draft', context: ['reviewStages' => 1]);
     $reviewed = workflowAction($fixture, 'approve-review', 'reviewerOne');
@@ -49,6 +58,31 @@ it('lists each submission once in the widget for all sites', function() {
     Craft::$app->getUser()->setIdentity(craft\elements\User::find()->admin()->one());
     $widget = new verbb\workflow\widgets\Submissions(['siteId' => '*', 'limit' => 1000]);
     expect(preg_match_all("~submissions/edit/{$id}\\b~", $widget->getBodyHtml()))->toBe(1);
+});
+
+it('keeps the editor who submitted an entry when it is revoked', function(string $user) {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft');
+    $id = $fixture['submission']['id'];
+    $siteId = $fixture['target']['siteId'];
+    workflowAssertSuccess($user === 'publisher' ? workflowStatus($fixture, 'revoked') : workflowAction($fixture, 'revoke-submission', $user));
+    $submission = Submission::find()->id($id)->siteId($siteId)->status('revoked')->one();
+    expect($submission->getEditorId())->toBe($f['users']['editor']);
+    expect($submission->getLastReview()->getUser()->id)->toBe($f['users'][$user]);
+    expect(Submission::find()->id($id)->siteId($siteId)->editorId($f['users']['editor'])->ids())->toBe([$id]);
+    expect(Submission::find()->id($id)->siteId($siteId)->editorId($f['users']['publisher'])->ids())->toBe([]);
+})->with(['editor', 'publisher']);
+
+it('keeps the editor of an older submission that only has its revoked review', function() {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft');
+    $id = $fixture['submission']['id'];
+    $siteId = $fixture['target']['siteId'];
+    workflowAssertSuccess(workflowAction($fixture, 'revoke-submission', 'editor'));
+    // Upgrading from Workflow 1 made one review for each submission, with its last status.
+    Craft::$app->getDb()->createCommand()->delete('{{%workflow_reviews}}', ['submissionId' => $id, 'status' => 'pending'])->execute();
+    expect(Submission::find()->id($id)->siteId($siteId)->status(null)->one()->getEditorId())->toBe($f['users']['editor']);
+    expect(Submission::find()->id($id)->siteId($siteId)->status(null)->editorId($f['users']['editor'])->ids())->toBe([$id]);
 });
 
 it('keeps template query criteria consistent with element queries', function() {
@@ -110,8 +144,8 @@ it('filters submissions waiting on someone, including between review stages', fu
     $ids = array_map(fn($fixture) => $fixture['submission']['id'], [$pending, $betweenStages, $rejected]);
     $query = fn() => Submission::find()->id($ids)->siteId($pending['target']['siteId'])->status(null)->orderBy(['id' => SORT_ASC]);
 
-    // The status alone misses a submission a reviewer has approved but a publisher hasn't.
-    expect($query()->status('pending')->ids())->toBe([$ids[0]]);
+    // The status finds the same ones as the condition.
+    expect($query()->status('pending')->ids())->toBe([$ids[0], $ids[1]]);
 
     foreach ([[true, [$ids[0], $ids[1]]], [false, [$ids[2]]]] as [$value, $expected]) {
         $condition = Submission::createCondition();

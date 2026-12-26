@@ -135,3 +135,67 @@ it('rejects duplicate pending submissions', function(string $kind) {
     expect($duplicate['submissionCount'])->toBe(1);
     expect($duplicate['submission']['reviewCount'])->toBe(1);
 })->with(['frontend', 'draft', 'canonical']);
+
+it('finishes submissions made before 3.0.6 after upgrading', function(string $status) {
+    $fixture = workflowSubmission('draft');
+    if ($status === 'rejected') {
+        $fixture = workflowAction($fixture, 'reject-submission');
+        workflowAssertSuccess($fixture);
+    }
+    // These versions stored the ID of the draft's own element.
+    $draftElementId = (int)(new craft\db\Query())->select('id')->from('{{%elements}}')->where(['draftId' => $fixture['target']['draftId']])->scalar();
+    expect($draftElementId)->not->toBe($fixture['target']['canonicalId']);
+    craft\helpers\Db::update('{{%workflow_reviews}}', ['elementId' => $draftElementId], ['submissionId' => $fixture['submission']['id']]);
+    $stuck = $status === 'rejected' ? workflowResubmit($fixture) : workflowApprove($fixture);
+    expect($stuck['submission']['status'])->toBe($status);
+
+    ob_start();
+    foreach (glob(Craft::getAlias('@verbb/workflow/migrations/*_review_element_id.php')) as $file) {
+        $class = 'verbb\\workflow\\migrations\\' . basename($file, '.php');
+        expect((new $class())->safeUp())->toBeTrue();
+        expect((new $class())->safeUp())->toBeTrue();
+    }
+    ob_end_clean();
+
+    if ($status === 'rejected') {
+        $fixture = workflowResubmit($fixture);
+        workflowAssertSuccess($fixture);
+        expect($fixture['submission']['status'])->toBe('pending');
+    }
+    $approved = workflowApprove($fixture);
+    workflowAssertSuccess($approved);
+    expect($approved['submission']['status'])->toBe('approved');
+    expect($approved['canonical']['summary'])->toBe('Revised summary');
+})->with(['pending', 'rejected']);
+
+it('leaves other reviews alone when correcting the entry they belong to', function() {
+    $new = workflowSubmission('frontend');
+    $draft = workflowSubmission('draft');
+    $deleted = workflowSubmission('draft');
+    craft\helpers\Db::update('{{%workflow_reviews}}', ['elementId' => null, 'draftId' => null], ['submissionId' => $deleted['submission']['id']]);
+    $ids = [$new['submission']['id'], $draft['submission']['id'], $deleted['submission']['id']];
+    $rows = fn() => (new craft\db\Query())->select(['id', 'elementId', 'draftId', 'data', 'dateUpdated'])->from('{{%workflow_reviews}}')->where(['submissionId' => $ids])->orderBy('id')->all();
+    $before = $rows();
+    ob_start();
+    (new verbb\workflow\migrations\m261226_000000_review_element_id())->safeUp();
+    ob_end_clean();
+    expect($rows())->toBe($before);
+});
+
+it('leaves other drafts that a site applies in the same request alone', function() {
+    $other = workflowRequest(['fixture' => 'draft', 'author' => 'editor']);
+    $fixture = workflowSubmission('cp');
+    $result = workflowRequest([
+        'context' => ['appliesWith' => $other['target']],
+        'route' => 'elements/apply-draft',
+        'target' => $fixture['target'],
+        'siteId' => $fixture['target']['siteId'],
+        'user' => 'publisher',
+        'body' => ['submissionId' => $fixture['submission']['id'], 'workflowReviewId' => $fixture['submission']['reviewId']],
+    ]);
+    workflowAssertSuccess($result);
+    expect($result['submission']['status'])->toBe('approved');
+    $applied = workflowInspect($other);
+    expect($applied['draftExists'])->toBeFalse();
+    expect($applied['canonical']['summary'])->toBe('Revised summary');
+});

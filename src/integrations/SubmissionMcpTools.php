@@ -201,6 +201,11 @@ class SubmissionMcpTools
                 throw new ToolCallException('This submission changed since it was read. Read it again before deciding.');
             }
 
+            // Approving saves the draft first, so it has to be refused before that.
+            if ($approving && $decisions['role'] === self::ROLE_PUBLISHER && Workflow::$plugin->getSettings()->getPublisherNotesRequired($submission->getOwnerSite()) && !trim((string)$notes)) {
+                throw new ToolCallException(Craft::t('workflow', 'Notes are required'));
+            }
+
             $entry = $submission->getReviewableEntry();
             $submissionsService->reviewNotes = (string)$notes;
 
@@ -229,7 +234,7 @@ class SubmissionMcpTools
             return [
                 'role' => $decisions['role'],
                 'status' => $submission?->getStatus(),
-                'published' => $approving && $decisions['role'] === self::ROLE_PUBLISHER,
+                'published' => $approving && $decisions['role'] === self::ROLE_PUBLISHER && $submission?->getOwner()?->getStatus() === Entry::STATUS_LIVE,
                 'submission' => $submission ? $this->_summary($submission, $this->_decisions($user, $submission)) : null,
             ];
         });
@@ -348,9 +353,21 @@ class SubmissionMcpTools
         // Craft keeps newer edits to the live entry when it applies a draft that didn't change the same thing.
         foreach ($diff as $name => $change) {
             // Craft tracks an entry's authors under one name
-            $trackedName = $name === 'authorId' ? 'authorIds' : $name;
+            $trackedName = in_array($name, ['authorId', 'otherAuthorIds'], true) ? 'authorIds' : $name;
 
             if ($name === 'fields' || ($entry->isAttributeOutdated($trackedName) && !$entry->isAttributeModified($trackedName))) {
+                continue;
+            }
+
+            // Name the sites that changed
+            if ($name === 'siteStatuses') {
+                foreach ($change as $siteHandle => $siteChange) {
+                    // Applying a draft doesn't take the live entry off a site that the draft isn't on
+                    if ($siteChange['type'] !== 'remove' && !$this->_keepsLiveSiteStatus($entry, $siteHandle)) {
+                        $changes[] = $this->_change("$name:$siteHandle", 'attribute', $siteChange);
+                    }
+                }
+
                 continue;
             }
 
@@ -369,6 +386,15 @@ class SubmissionMcpTools
         }
 
         return $changes;
+    }
+
+    private function _keepsLiveSiteStatus(Entry $entry, string $siteHandle): bool
+    {
+        // Craft tracks the status of each site against the draft's copy for that site
+        $siteId = Craft::$app->getSites()->getSiteByHandle($siteHandle, true)?->id;
+        $siteEntry = $siteId === $entry->siteId ? $entry : Entry::find()->id($entry->id)->drafts()->provisionalDrafts(null)->siteId($siteId)->status(null)->one();
+
+        return $siteEntry && $siteEntry->isAttributeOutdated('enabledForSite') && !$siteEntry->isAttributeModified('enabledForSite');
     }
 
     private function _change(string $name, string $kind, array $change): array

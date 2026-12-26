@@ -16,8 +16,12 @@ use craft\db\Table;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\enums\CmsEdition;
+use craft\errors\InvalidElementException;
+use craft\helpers\ElementHelper;
 use craft\helpers\Sequence;
 use craft\models\UserGroup;
+
+use yii\web\ConflictHttpException;
 
 use DateTime;
 use DateTimeZone;
@@ -45,6 +49,8 @@ class Submissions extends Component
 
     // Notes for reviews created without an entry form to read them from, such as decisions made through MCP.
     public ?string $reviewNotes = null;
+
+    private ?int $_approvingDraftId = null;
 
 
     // Public Methods
@@ -298,7 +304,6 @@ class Submissions extends Component
     public function saveSubmission(ElementInterface $entry, ?Submission $submission = null, ?int $expectedReviewId = null): bool
     {
         $settings = Workflow::$plugin->getSettings();
-        $session = Craft::$app->getSession();
 
         $submission = $this->_getSubmission($submission);
         $expectedReviewId = $this->_consumeExpectedReviewId($expectedReviewId);
@@ -327,15 +332,13 @@ class Submissions extends Component
             Workflow::$plugin->getEmails()->sendPublisherNotificationEmail($submission, $review, $entry);
         }
 
-        $session->setNotice(Craft::t('workflow', 'Entry submitted for approval.'));
+        $this->_setNotice(Craft::t('workflow', 'Entry submitted for approval.'));
 
         return true;
     }
 
     public function revokeSubmission(ElementInterface $entry, ?Submission $submission = null, ?int $expectedReviewId = null): bool
     {
-        $session = Craft::$app->getSession();
-
         $submission = $this->_getSubmission($submission);
         $expectedReviewId = $this->_consumeExpectedReviewId($expectedReviewId);
 
@@ -352,7 +355,7 @@ class Submissions extends Component
             return false;
         }
 
-        $session->setNotice(Craft::t('workflow', 'Submission revoked.'));
+        $this->_setNotice(Craft::t('workflow', 'Submission revoked.'));
 
         return true;
     }
@@ -360,7 +363,6 @@ class Submissions extends Component
     public function approveReview(ElementInterface $entry, ?Submission $submission = null, ?int $expectedReviewId = null): bool
     {
         $settings = Workflow::$plugin->getSettings();
-        $session = Craft::$app->getSession();
 
         $submission = $this->_getSubmission($submission);
         $expectedReviewId = $this->_consumeExpectedReviewId($expectedReviewId);
@@ -395,7 +397,7 @@ class Submissions extends Component
             Workflow::$plugin->getEmails()->sendEditorReviewNotificationEmail($submission, $review, $entry);
         }
 
-        $session->setNotice(Craft::t('workflow', 'Submission approved.'));
+        $this->_setNotice(Craft::t('workflow', 'Submission approved.'));
 
         return true;
     }
@@ -403,7 +405,6 @@ class Submissions extends Component
     public function rejectReview(ElementInterface $entry, ?Submission $submission = null, ?int $expectedReviewId = null): bool
     {
         $settings = Workflow::$plugin->getSettings();
-        $session = Craft::$app->getSession();
 
         $submission = $this->_getSubmission($submission);
         $expectedReviewId = $this->_consumeExpectedReviewId($expectedReviewId);
@@ -423,10 +424,10 @@ class Submissions extends Component
 
         // Trigger notification to editor
         if ($settings->editorNotifications) {
-            Workflow::$plugin->getEmails()->sendEditorNotificationEmail($submission, $review, $entry);
+            Workflow::$plugin->getEmails()->sendEditorReviewNotificationEmail($submission, $review, $entry);
         }
 
-        $session->setNotice(Craft::t('workflow', 'Submission rejected.'));
+        $this->_setNotice(Craft::t('workflow', 'Submission rejected.'));
 
         return true;
     }
@@ -457,6 +458,12 @@ class Submissions extends Component
             $review->elementSiteId = $entry->siteId;
             $review->draftId = null;
             $review->data = Workflow::$plugin->getContent()->getAppliedRevisionData($entry);
+
+            // The live entry isn't on the submitted site until Craft has finished saving it, so use the draft's content.
+            if ($currentSubmission->ownerSiteId !== $entry->siteId && $submittedDraft = $currentSubmission->getReviewableEntry()) {
+                $review->elementSiteId = $currentSubmission->ownerSiteId;
+                $review->data = array_merge(Workflow::$plugin->getContent()->getRevisionData($submittedDraft), ['draftId' => null]);
+            }
 
             return $this->_approveSubmission($entry, $currentSubmission, $review);
         });
@@ -490,7 +497,6 @@ class Submissions extends Component
     public function rejectSubmission(ElementInterface $entry, ?Submission $submission = null, ?int $expectedReviewId = null): bool
     {
         $settings = Workflow::$plugin->getSettings();
-        $session = Craft::$app->getSession();
 
         $submission = $this->_getSubmission($submission);
         $expectedReviewId = $this->_consumeExpectedReviewId($expectedReviewId);
@@ -513,9 +519,34 @@ class Submissions extends Component
             Workflow::$plugin->getEmails()->sendEditorNotificationEmail($submission, $review, $entry);
         }
 
-        $session->setNotice(Craft::t('workflow', 'Submission rejected.'));
+        $this->_setNotice(Craft::t('workflow', 'Submission rejected.'));
 
         return true;
+    }
+
+    public function setDefaultPostDate(Entry $entry): void
+    {
+        if ($entry->postDate) {
+            return;
+        }
+
+        // This is the date Craft gives an entry that's already enabled when it's saved, including for one that has expired.
+        $postDate = new DateTime();
+        $postDate->setTimestamp($postDate->getTimestamp() - ($postDate->getTimestamp() % 60));
+
+        if ($entry->expiryDate && $postDate >= $entry->expiryDate) {
+            $postDate = (clone $entry->expiryDate)->modify('-1 day');
+        }
+
+        $entry->postDate = $postDate;
+    }
+
+    /**
+     * Returns whether a draft is being saved as part of its approval, rather than with changes someone made to it.
+     */
+    public function isApprovingDraft(Entry $entry): bool
+    {
+        return $entry->draftId !== null && $entry->draftId === $this->_approvingDraftId;
     }
 
     public function triggerSubmissionStatus(string $status, Submission $submission, ?int $expectedReviewId = null): bool
@@ -531,10 +562,18 @@ class Submissions extends Component
                 return $this->_publishEntrySubmission($entry, $submission, $expectedReviewId);
             }
 
+            // Approving a new entry publishes it. A draft of an existing entry keeps its own status, as it may be a request
+            // to disable that entry.
+            if ($entry->getIsUnpublishedDraft()) {
+                $entry->enabled = true;
+                $entry->enabledForSite = true;
+            }
+
             $previousSubmission = $this->submission;
             $this->submission = $submission;
 
             try {
+                $this->_saveDraftForSites($entry, $submission);
                 Craft::$app->getDrafts()->applyDraft($entry);
             } finally {
                 $this->submission = $previousSubmission;
@@ -551,6 +590,7 @@ class Submissions extends Component
             $submission->isPending = $savedSubmission->isPending;
             $submission->clearReviews();
             $submission->clearDraft();
+            $submission->clearOwner();
 
             return true;
         } elseif ($status === Review::STATUS_REJECTED) {
@@ -565,6 +605,83 @@ class Submissions extends Component
 
     // Private Methods
     // =========================================================================
+
+    /**
+     * Saves a draft before it's applied, the way Craft's edit page does. For a new entry, that fills in required fields that are
+     * blank on its other sites. For a draft of an existing entry, it checks what the draft changed on them.
+     */
+    private function _saveDraftForSites(Entry $draft, Submission $submission): void
+    {
+        if (count($draft->getSupportedSites()) < 2) {
+            return;
+        }
+
+        $mutex = Craft::$app->getMutex();
+        $lockName = $this->getTransitionLockName($submission, $draft);
+
+        // Another request could be applying this draft, and it can't be saved once that's done.
+        if (!$mutex->acquire($lockName, self::TRANSITION_LOCK_TIMEOUT)) {
+            throw new ConflictHttpException('This Workflow submission is already being updated.');
+        }
+
+        try {
+            if (!Submission::find()->id($submission->id)->siteId($submission->siteId)->status(null)->isComplete(false)->isPending(true)->exists()) {
+                throw new ConflictHttpException('This Workflow submission changed before the draft could be applied.');
+            }
+
+            $this->_saveDraft($draft);
+        } finally {
+            $mutex->release($lockName);
+        }
+    }
+
+    private function _saveDraft(Entry $draft): void
+    {
+        $elementsService = Craft::$app->getElements();
+        $dateLastMerged = $draft->dateLastMerged;
+        // Craft before 5.9 doesn't fill in required fields, so they're left as they are on a new entry's other sites.
+        $hasDraftOptions = property_exists($draft, 'propagateRequired') && property_exists($draft, 'applyingDraft');
+        $transaction = Craft::$app->getDb()->beginTransaction();
+
+        try {
+            // Newer changes to the live entry have to be there before the draft is checked. Craft would merge them next anyway.
+            if (ElementHelper::isOutdated($draft)) {
+                $elementsService->mergeCanonicalChanges($draft);
+            }
+
+            if ($draft->enabled && $draft->getEnabledForSite()) {
+                $draft->setScenario(Element::SCENARIO_LIVE);
+            }
+
+            if ($hasDraftOptions) {
+                $draft->propagateRequired = $draft->getIsUnpublishedDraft();
+                $draft->applyingDraft = true;
+            }
+
+            $this->_approvingDraftId = $draft->draftId;
+
+            // Craft 5.9.14 and earlier return true when another site is refused, and only add the error to the draft.
+            if (!$elementsService->saveElement($draft, crossSiteValidate: true) || $draft->hasErrors()) {
+                // Craft adds a link to the other site and marks up field names, but messages here are plain text.
+                throw new InvalidElementException($draft, str_replace('*', '', strip_tags(implode(' ', $draft->getFirstErrors()))) ?: null);
+            }
+
+            $transaction->commit();
+        } catch (Throwable $e) {
+            $transaction->rollBack();
+            // Craft has to merge it again if the same draft is applied later in the request.
+            $draft->dateLastMerged = $dateLastMerged;
+
+            throw $e;
+        } finally {
+            $this->_approvingDraftId = null;
+
+            if ($hasDraftOptions) {
+                $draft->propagateRequired = false;
+                $draft->applyingDraft = false;
+            }
+        }
+    }
 
     private function _publishEntrySubmission(Entry $entry, Submission $submission, ?int $expectedReviewId): bool
     {
@@ -628,15 +745,24 @@ class Submissions extends Component
     {
         $settings = Workflow::$plugin->getSettings();
 
+        // The submission's entry was loaded before it was approved, which can change its status and address as well as its content.
+        $submission->clearOwner();
+
         if ($settings->editorNotifications) {
             Workflow::$plugin->getEmails()->sendEditorNotificationEmail($submission, $review, $entry);
         }
 
-        if ($settings->publishedAuthorNotifications && $published) {
+        // An approved change can also take the entry offline, or leave it to go live later. A custom action can approve a
+        // draft and publish it itself.
+        $status = $entry->getIsDraft() ? Entry::STATUS_LIVE : $entry->getStatus();
+
+        if ($settings->publishedAuthorNotifications && $published && !in_array($status, [Element::STATUS_DISABLED, Entry::STATUS_EXPIRED], true)) {
             Workflow::$plugin->getEmails()->sendPublishedAuthorNotificationEmail($submission, $review, $entry);
         }
 
-        Craft::$app->getSession()->setNotice(Craft::t('workflow', 'Entry approved and published.'));
+        $isLive = $published && $status === Entry::STATUS_LIVE;
+
+        $this->_setNotice($isLive ? Craft::t('workflow', 'Entry approved and published.') : Craft::t('workflow', 'Submission approved.'));
     }
 
     private function _withTransitionLock(Submission $submission, ElementInterface $entry, ?int $expectedReviewId, callable $callback): bool
@@ -833,9 +959,38 @@ class Submissions extends Component
         $review->submissionId = $reviewSubmissionId;
     }
 
+    private function _setNotice(string $message): void
+    {
+        $session = Craft::$app->getSession();
+        $session->setNotice($message);
+
+        // Slideouts and the Submissions index show the message in their response, so this one would only appear on the next page.
+        // Reading it stops it being kept for that page, and anything else in this request can still get it.
+        if ($this->_isCpJsonRequest()) {
+            $session->getNotice();
+        }
+    }
+
+    private function _setError(string $message): void
+    {
+        $session = Craft::$app->getSession();
+        $session->setError($message);
+
+        if ($this->_isCpJsonRequest()) {
+            $session->getError();
+        }
+    }
+
+    private function _isCpJsonRequest(): bool
+    {
+        $request = Craft::$app->getRequest();
+
+        return $request->getIsCpRequest() && $request->getAcceptsJson();
+    }
+
     private function _setSubmissionFailure(Submission $submission, string $message): void
     {
-        Craft::$app->getSession()->setError(Craft::t('workflow', $message));
+        $this->_setError(Craft::t('workflow', $message));
 
         Craft::$app->getUrlManager()->setRouteParams([
             'submission' => $submission,
@@ -844,7 +999,7 @@ class Submissions extends Component
 
     private function _setReviewFailure(Submission $submission, Review $review): void
     {
-        Craft::$app->getSession()->setError(Craft::t('workflow', 'Could not save review.'));
+        $this->_setError(Craft::t('workflow', 'Could not save review.'));
 
         Craft::$app->getUrlManager()->setRouteParams([
             'submission' => $submission,
@@ -854,7 +1009,7 @@ class Submissions extends Component
 
     private function _setTransitionConflict(Submission $submission): void
     {
-        Craft::$app->getSession()->setError(Craft::t('workflow', 'This submission changed before the action could be completed. Please reload and try again.'));
+        $this->_setError(Craft::t('workflow', 'This submission changed before the action could be completed. Please reload and try again.'));
 
         Craft::$app->getUrlManager()->setRouteParams([
             'submission' => $submission,

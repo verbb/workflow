@@ -53,6 +53,8 @@ class SetStatus extends BaseSetStatus
         $submissions = $query->all();
         $failCount = 0;
         $notesRequired = false;
+        $approvedOwnerIds = [];
+        $hasOtherSubmissions = false;
 
         $currentUser = Craft::$app->getUser()->getIdentity();
 
@@ -78,6 +80,15 @@ class SetStatus extends BaseSetStatus
                 continue;
             }
 
+            // Craft records what a draft changed on its entry once the request has ended. Applying another draft of that entry
+            // before then would put back the old content.
+            if ($this->status === Review::STATUS_APPROVED && in_array($submission->ownerId, $approvedOwnerIds, true)) {
+                $hasOtherSubmissions = true;
+                $failCount++;
+
+                continue;
+            }
+
             try {
                 $success = $submissionsService->triggerSubmissionStatus($this->status, $submission);
             } catch (InvalidElementException|HttpException $e) {
@@ -92,6 +103,8 @@ class SetStatus extends BaseSetStatus
 
                 continue;
             }
+
+            $approvedOwnerIds[] = $submission->ownerId;
 
             // Update it to reflect it back in the table
             $submission->clearReviews();
@@ -114,7 +127,9 @@ class SetStatus extends BaseSetStatus
             return false;
         }
 
-        if ($failCount !== 0) {
+        if ($hasOtherSubmissions) {
+            $this->setMessage(Craft::t('workflow', 'Some entries have more than one submission. Approve again to publish the next one.'));
+        } elseif ($failCount !== 0) {
             $this->setMessage(Craft::t('workflow', 'Status updated, with some failures due to validation errors.'));
         } elseif (count($submissions) === 1) {
             $this->setMessage(Craft::t('workflow', 'Status updated.'));

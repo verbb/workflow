@@ -146,6 +146,62 @@ it('leaves newer live-entry edits that approving would keep out of the changes',
     expect($changes['summary']['old'])->toBe('Newer live summary');
 });
 
+it('lists changes to the status of a site, the parent and the authors', function(string $alter, string $expected, array $authors = []) {
+    $fixtures = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $context = ['sectionType' => 'structure', 'maxAuthors' => 3, 'enabledSections' => '*'];
+    $fixture = workflowSubmission('draft', author: 'canonicalEditor', context: $context);
+    $changes = function(array $fixture) {
+        $result = workflowMcp('workflow_submissions_get', ['submissionId' => $fixture['submission']['id']], 'publisher', $fixture);
+        expect($result['mcp']['error'] ?? null)->toBeNull();
+
+        return array_column($result['mcp']['result']['changes'], 'name');
+    };
+    $before = $changes($fixture);
+    expect($before)->toEqualCanonicalizing(['title', 'summary', 'localizedSummary']);
+
+    $statuses = array_column($fixture['localizations'], 'enabledForSite', 'siteId');
+    $statuses[$fixtures['sites'][1]] = !$statuses[$fixtures['sites'][1]];
+    $attributes = match ($expected) {
+        'siteStatuses:french' => ['enabledForSite' => $statuses],
+        'otherAuthorIds' => ['authorIds' => [$fixtures['users']['canonicalEditor'], ...array_map(fn(string $user) => $fixtures['users'][$user], $authors)]],
+        default => [],
+    };
+
+    $rejected = workflowAction($fixture, 'reject-submission');
+    $altered = workflowRequest(['target' => $fixture['target'], 'context' => $fixture['context'], 'alter' => $alter, 'attributes' => $attributes]);
+    workflowAssertSuccess($altered);
+    $resubmitted = workflowResubmit($rejected, 'canonicalEditor');
+    workflowAssertSuccess($resubmitted);
+    expect(array_values(array_diff($changes($resubmitted), $before)))->toBe([$expected]);
+
+    // The review history compares each submission with the last one
+    $content = verbb\workflow\Workflow::$plugin->getContent();
+    [$latest, $previous] = array_column($resubmitted['history'], 'data');
+    expect(array_keys($content->getDiff($previous, $latest)))->toBe([explode(':', $expected)[0]]);
+
+    $approved = workflowApprove($resubmitted);
+    workflowAssertSuccess($approved);
+    [$latest, $previous] = array_column($approved['history'], 'data');
+    expect($content->getDiff($previous, $latest))->toBe([]);
+})->with([
+    'status of another site' => ['attributes', 'siteStatuses:french'],
+    'parent' => ['moveUnderNewEntry', 'parentId'],
+    'second author' => ['attributes', 'otherAuthorIds', ['editorTwo']],
+]);
+
+it('leaves out a site that the live entry was added to later', function() {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft', author: 'canonicalEditor', context: ['propagation' => 'custom', 'enabledSections' => '*']);
+    $live = ['elementId' => $fixture['target']['canonicalId'], 'canonicalId' => $fixture['target']['canonicalId'], 'draftId' => null, 'siteId' => $f['sites'][0]];
+    workflowAssertSuccess(workflowRequest(['target' => $live, 'context' => $fixture['context'], 'alter' => 'attributes', 'attributes' => ['enabledForSite' => array_fill_keys($f['sites'], true)]]));
+    expect(craft\elements\Entry::find()->id($live['elementId'])->siteId($f['sites'][1])->status(null)->exists())->toBeTrue();
+    $result = workflowMcp('workflow_submissions_get', ['submissionId' => $fixture['submission']['id']], 'publisher', $fixture);
+    expect($result['mcp']['error'] ?? null)->toBeNull();
+    expect(array_column($result['mcp']['result']['changes'], 'name'))->not->toContain('siteStatuses:french');
+    workflowAssertSuccess(workflowApprove($fixture));
+    expect(craft\elements\Entry::find()->id($live['elementId'])->siteId($f['sites'][1])->status(null)->exists())->toBeTrue();
+});
+
 it('lets reviewers without the Submissions permission read and decide, but hides others', function() {
     $fixture = workflowSubmission('draft', context: ['reviewStages' => 1]);
 

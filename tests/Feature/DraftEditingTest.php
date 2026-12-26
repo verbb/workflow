@@ -104,6 +104,13 @@ it('does not bypass locking with an unknown action', function() {
     expect($result['submission']['reviewCount'])->toBe(1);
 });
 
+it('keeps unsaved notes as typed when the entry fails to save', function() {
+    $fixture = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor']);
+    $result = workflowRequest(['route' => 'elements/save-draft', 'target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'user' => 'editor', 'inspectSidebar' => true, 'body' => ['workflow-action' => 'save-submission', 'workflowNotes' => 'Tom & "Jo" café', 'fields' => ['summary' => '']]]);
+    expect($result['submission'] ?? null)->toBeNull();
+    expect(html_entity_decode($result['sidebar']))->toContain('Tom & "Jo" café');
+});
+
 it('publishes the publishers edits with the approval snapshot', function() {
     $fixture = workflowSubmission('draft');
     $result = workflowApprove($fixture, overrides: ['body' => ['fields' => ['summary' => 'Final publisher edit']]]);

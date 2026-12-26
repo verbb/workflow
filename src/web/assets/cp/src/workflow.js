@@ -55,6 +55,35 @@ $(document).on('click keydown keyup', '.workflow-pane a.fieldtoggle', function()
     $(this).attr('aria-expanded', $(this).hasClass('expanded') ? 'true' : 'false');
 });
 
+// Craft's Preview has the entry's fields in a form of its own, without the sidebar. When its button is used, send what the panel on
+// the page behind it holds, so notes aren't lost and a decision made since that page was loaded is still noticed. Craft reads the
+// form right after both of these events, the second time to ask why the button was refused.
+Garnish.on(Craft.ElementEditor, 'beforeSubmit afterSubmit', function(e) {
+    var editor = e.target;
+    var page = $('#main-form').data('elementEditor');
+
+    if (!page || editor === page || editor.slideout || !page.isPreviewActive() || editor.settings.draftId !== page.settings.draftId) {
+        return;
+    }
+
+    var $inputs = $();
+
+    ['submissionId', 'workflowReviewId', 'workflowNotes'].forEach(function(name) {
+        var $panelInput = page.$container.find('.workflow-pane [name="' + name + '"]').last();
+
+        if ($panelInput.length) {
+            $inputs = $inputs.add($('<input>', { type: 'hidden', name: editor.namespaceInputName(name) }).val($panelInput.val()));
+        }
+    });
+
+    $inputs.appendTo(editor.$container);
+
+    // If they stayed, Craft would autosave the draft because of them, or make a new one if the entry has gone live.
+    setTimeout(function() {
+        $inputs.remove();
+    }, 0);
+});
+
 Craft.Workflow.ViewChangesModal = Garnish.Modal.extend({
     init: function(reviewId) {
         this.reviewId = reviewId;

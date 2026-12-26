@@ -61,6 +61,74 @@ it('merges a refused draft again when it is applied later in the request', funct
     expect($result['submission']['status'])->toBe('pending');
 });
 
+it('fills in a new entry’s required fields on its other sites when it is approved', function(string $method) {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $context = ['requiredField' => 'localizedSummary'];
+    $fixture = workflowSubmission('cp');
+    workflowAssertSuccess(workflowRequest(['target' => $fixture['target'], 'siteId' => $sites[0], 'alter' => 'attributes', 'attributes' => ['enabled' => true, 'enabledForSite' => true], 'fields' => ['localizedSummary' => 'Written once']]));
+    $value = fn(array $query) => Craft::configure(craft\elements\Entry::find()->siteId($sites[1])->status(null), $query)->one()->getFieldValue('localizedSummary');
+    expect((string)$value(['id' => $fixture['target']['elementId'], 'drafts' => true]))->toBe('');
+    $result = match ($method) {
+        'page' => workflowStatus($fixture, overrides: ['context' => $context]),
+        'index' => workflowRequest(['route' => 'element-indexes/perform-action', 'user' => 'publisher', 'context' => $context, 'body' => ['elementType' => verbb\workflow\elements\Submission::class, 'elementAction' => verbb\workflow\elements\actions\SetStatus::class, 'elementIds' => [$fixture['submission']['id']], 'status' => 'approved', 'viewState' => ['mode' => 'table', 'static' => false], 'source' => '*', 'context' => 'index', 'criteria' => ['siteId' => $sites[0], 'status' => null]]]),
+        'mcp' => workflowMcp('workflow_submissions_approve', ['submissionId' => $fixture['submission']['id']], 'publisher', ['context' => $context] + $fixture),
+    };
+    expect($result['exception'] ?? $result['mcp']['error'] ?? null)->toBeNull();
+    expect((string)$value(['id' => $fixture['target']['canonicalId']]))->toBe('Written once');
+})->with(['page', 'index', 'mcp']);
+
+it('approves a new entry that is also waiting for another site’s publisher', function(bool $enabled) {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $context = ['separateSitePublisher' => true];
+    $fixture = workflowSubmission('cp', context: $context);
+    $target = ['siteId' => $sites[1]] + $fixture['target'];
+    $other = workflowRequest(['context' => $context, 'route' => 'elements/save-draft', 'target' => $target, 'siteId' => $sites[1], 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission']]);
+    expect($other['submission']['status'])->toBe('pending');
+    Craft::$app->getDb()->createCommand()->update(craft\db\Table::ENTRIES, ['postDate' => null], ['id' => $fixture['target']['elementId']])->execute();
+    Craft::$app->getDb()->createCommand()->update(craft\db\Table::ELEMENTS, ['enabled' => $enabled], ['id' => $fixture['target']['elementId']])->execute();
+
+    // Someone who can't approve it doesn't get to change it either.
+    $refused = workflowStatus($fixture, overrides: ['user' => 'secondaryPublisher']);
+    expect($refused['submission']['status'])->toBe('pending');
+    expect((bool)(new craft\db\Query())->select(['enabled'])->from(craft\db\Table::ELEMENTS)->where(['id' => $fixture['target']['elementId']])->scalar())->toBe($enabled);
+
+    $approved = workflowStatus($fixture);
+    workflowAssertSuccess($approved);
+    expect($approved['submission']['status'])->toBe('approved');
+    expect($approved['canonical']['enabled'])->toBeTrue();
+})->with(['enabled' => [true], 'disabled' => [false]]);
+
+it('does not approve a draft that clears a required field on another site', function() {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $fixture = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor', 'siteId' => $sites[0]]);
+    // Craft doesn't check a site that the entry is switched off for.
+    workflowAssertSuccess(workflowRequest(['target' => ['siteId' => $sites[1], 'elementId' => $fixture['target']['canonicalId'], 'draftId' => null] + $fixture['target'], 'siteId' => $sites[1], 'alter' => 'attributes', 'attributes' => ['enabledForSite' => true]]));
+    workflowAssertSuccess(workflowRequest(['target' => ['siteId' => $sites[1]] + $fixture['target'], 'siteId' => $sites[1], 'alter' => 'attributes', 'attributes' => ['enabledForSite' => true], 'fields' => ['localizedSummary' => '']]));
+    $submitted = workflowEdit($fixture, 'editor', ['workflow-action' => 'save-submission']);
+    workflowAssertSuccess($submitted);
+    $live = fn() => craft\elements\Entry::find()->id($fixture['target']['canonicalId'])->siteId($sites[1])->status(null)->one()->getFieldValue('localizedSummary');
+    expect($live())->toBe('Original localized content');
+
+    $refused = workflowStatus($submitted, overrides: ['context' => ['requiredField' => 'localizedSummary']]);
+    expect($refused['submission']['status'])->toBe('pending');
+    expect($refused['exception']['message'] ?? $refused['error'])->toContain('French')->not->toContain('<');
+    expect($live())->toBe('Original localized content');
+
+    // It's the editor's choice when the field isn't required.
+    workflowAssertSuccess(workflowStatus($submitted));
+    expect((string)$live())->toBe('');
+});
+
+it('does not change a new entry over MCP when notes are missing', function() {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $fixture = workflowSubmission('cp');
+    workflowAssertSuccess(workflowRequest(['target' => $fixture['target'], 'siteId' => $sites[0], 'alter' => 'attributes', 'attributes' => ['enabled' => true, 'enabledForSite' => true], 'fields' => ['localizedSummary' => 'Written once']]));
+    $result = workflowMcp('workflow_submissions_approve', ['submissionId' => $fixture['submission']['id']], 'publisher', ['context' => ['requiredField' => 'localizedSummary', 'publisherNotesRequired' => true]] + $fixture);
+    expect($result['mcp']['error'])->toBe('Notes are required');
+    $draft = craft\elements\Entry::find()->id($fixture['target']['elementId'])->siteId($sites[1])->drafts()->status(null)->one();
+    expect((string)$draft->getFieldValue('localizedSummary'))->toBe('');
+});
+
 it('requires Craft entry permissions in addition to the publisher role', function(string $kind) {
     $fixture = workflowSubmission($kind);
     $result = workflowApprove($fixture, overrides: ['user' => 'limitedPublisher']);

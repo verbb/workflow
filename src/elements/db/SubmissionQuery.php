@@ -162,8 +162,20 @@ class SubmissionQuery extends ElementQuery
         }
 
         if ($this->editorId) {
+            // Someone who revokes a submission isn't its editor, unless that's the only review it has from one
+            $submittedQuery = (new Query())
+                ->from('{{%workflow_reviews}} submittedReviews')
+                ->where('[[submittedReviews.submissionId]] = [[workflow_reviews.submissionId]]')
+                ->andWhere(['submittedReviews.role' => Review::ROLE_EDITOR])
+                ->andWhere(['not', ['submittedReviews.status' => Review::STATUS_REVOKED]]);
+
             $roleReviewQuery = (clone $reviewQuery)
                 ->andWhere(Db::parseParam('workflow_reviews.role', Review::ROLE_EDITOR))
+                ->andWhere([
+                    'or',
+                    ['not', ['workflow_reviews.status' => Review::STATUS_REVOKED]],
+                    ['not exists', $submittedQuery],
+                ])
                 ->andWhere(Db::parseParam('workflow_reviews.userId', $this->editorId));
 
             $this->subQuery->innerJoin(['editorReview' => '{{%workflow_reviews}}'], '[[editorReview.id]] = (' . $roleReviewQuery->getRawSql() . ')');
@@ -218,8 +230,11 @@ class SubmissionQuery extends ElementQuery
             Review::STATUS_APPROVED => [
                 'lastReview.status' => Review::STATUS_APPROVED,
             ],
+            // A reviewer's approval becomes the latest review while the submission still waits for the next stage.
             Review::STATUS_PENDING => [
-                'lastReview.status' => Review::STATUS_PENDING,
+                'or',
+                ['lastReview.status' => Review::STATUS_PENDING],
+                ['workflow_submissions.isPending' => true],
             ],
             Review::STATUS_REJECTED => [
                 'lastReview.status' => Review::STATUS_REJECTED,

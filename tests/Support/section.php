@@ -7,6 +7,7 @@ $section = new craft\models\Section([
     'type' => $context['sectionType'] ?? craft\models\Section::TYPE_CHANNEL,
     'propagationMethod' => craft\enums\PropagationMethod::from($context['propagation'] ?? 'all'),
     'enableVersioning' => true,
+    'maxAuthors' => $context['maxAuthors'] ?? 1,
 ]);
 if ($context['nestedContent'] ?? false) {
     // An entry type with a Content Block, and a Matrix field inside a Matrix block. Its fields are kept for later runs.

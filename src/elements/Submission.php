@@ -168,14 +168,7 @@ class Submission extends Element
 
     public function init(): void
     {
-        $this->title = Craft::t('workflow', '[Deleted element]');
-
-        if ($this->getOwner()) {
-            $this->title = Craft::t('workflow', 'Submission for “{title}” on {date}', [
-                'title' => $this->getOwnerTitle(),
-                'date' => Craft::$app->formatter->asDateTime($this->dateCreated, Locale::LENGTH_SHORT),
-            ]);
-        }
+        $this->_setTitle();
     }
 
     public function canView(User $user): bool
@@ -250,7 +243,7 @@ class Submission extends Element
     #[AllowedInSandbox]
     public function getOwnerTitle(): string
     {
-        $owner = $this->getOwner();
+        $owner = $this->_getAnyOwner();
 
         if (!$owner || $owner->title) {
             return $owner->title ?? '';
@@ -377,6 +370,13 @@ class Submission extends Element
         $this->_draft = null;
     }
 
+    public function clearOwner(): void
+    {
+        // The entry is loaded with the submission, so it has to be read again once a draft has been applied to it.
+        $this->_owner = null;
+        $this->_setTitle();
+    }
+
     public function getLastReview(): ?Review
     {
         // Sorted by latest first be default
@@ -397,14 +397,21 @@ class Submission extends Element
     #[AllowedInSandbox]
     public function getEditor(): ?User
     {
-        // As there will only ever be a single editor in a submission, find it
+        $revokedReview = null;
+
+        // The editor is whoever submitted the entry. Revoking is an editor's review too, but publishers can do it.
         foreach ($this->getReviews() as $review) {
             if ($review->role === Review::ROLE_EDITOR) {
-                return $review->getUser();
+                if ($review->status !== Review::STATUS_REVOKED) {
+                    return $review->getUser();
+                }
+
+                $revokedReview ??= $review;
             }
         }
 
-        return null;
+        // Submissions from before Workflow 2 only have their last review
+        return $revokedReview?->getUser();
     }
 
     public function getReviewer(): ?User
@@ -612,5 +619,27 @@ class Submission extends Element
     protected function cpEditUrl(): ?string
     {
         return UrlHelper::cpUrl('workflow/submissions/edit/' . $this->id);
+    }
+
+
+    // Private Methods
+    // =========================================================================
+
+    private function _setTitle(): void
+    {
+        $this->title = Craft::t('workflow', '[Deleted element]');
+
+        if ($this->_getAnyOwner()) {
+            $this->title = Craft::t('workflow', 'Submission for “{title}” on {date}', [
+                'title' => $this->getOwnerTitle(),
+                'date' => Craft::$app->formatter->asDateTime($this->dateCreated, Locale::LENGTH_SHORT),
+            ]);
+        }
+    }
+
+    private function _getAnyOwner(): ?Entry
+    {
+        // A draft can be submitted from a site that the live entry isn't on yet
+        return $this->getOwner() ?? ($this->ownerId ? Craft::$app->getEntries()->getEntryById($this->ownerId, '*') : null);
     }
 }

@@ -72,3 +72,10 @@ it('leaves other entries alone when Craft does not create a draft', function() {
     expect($result['exception']['message'])->toBe('Unable to create draft entry.');
     expect($query())->toBe($before);
 });
+
+it('stores the status of a disabled site when submitting from the front end', function() {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $result = workflowRequest(['route' => 'workflow/elements/save-entry', 'cp' => false, 'user' => 'editor', 'disabledSite' => $f['sites'][1], 'body' => ['workflow-action' => 'save-submission']]);
+    workflowAssertSuccess($result);
+    expect(array_keys($result['history'][0]['data']['siteStatuses']))->toEqualCanonicalizing(array_column(Craft::$app->getSites()->getAllSites(true), 'uid'));
+});

@@ -54,9 +54,28 @@ if ($context['withoutTitles'] ?? false) {
         $entryType->uiLabelFormat = $context['uiLabelFormat'] ?? '{title}';
     }
 }
+
+if (($context['removedSwitch'] ?? false) && !$app->getFields()->getFieldByHandle('removedSwitch')) {
+    // Kept for later runs, and never in a layout.
+    $app->getConfig()->getGeneral()->allowAdminChanges = true;
+    $switch = new craft\fields\Lightswitch(['name' => 'Removed switch', 'handle' => 'removedSwitch']);
+    if (!$app->getFields()->saveField($switch)) {
+        throw new RuntimeException(json_encode($switch->getErrors()));
+    }
+    $app->getProjectConfig()->saveModifiedConfigData();
+}
 if ($context['approveOnly'] ?? false) {
     $p->getActions()->on(verbb\workflow\services\Actions::EVENT_REGISTER_PUBLISHER_ACTIONS, function($event) {
         $event->actions[] = verbb\workflow\actions\ApproveOnlySubmission::class;
+    });
+}
+if ($appliesWith = $context['appliesWith'] ?? null) {
+    // A site's own code that applies another entry's draft after this one.
+    $app->getDrafts()->on(craft\services\Drafts::EVENT_AFTER_APPLY_DRAFT, function() use ($app, &$appliesWith) {
+        if ($target = $appliesWith) {
+            $appliesWith = null;
+            $app->getDrafts()->applyDraft(craft\elements\Entry::find()->draftId($target['draftId'])->siteId($target['siteId'])->status(null)->one());
+        }
     });
 }
 if ($context['failReviewSave'] ?? false) {
@@ -70,6 +89,9 @@ $mailer->useFileTransport = true;
 $mailer->fileTransportPath = CRAFT_STORAGE_PATH . '/test-mail';
 $mailer->on(yii\mail\BaseMailer::EVENT_AFTER_SEND, function($event) use (&$out) {
     $out['mail'][] = ['to' => $event->message->getTo(), 'cc' => $event->message->getCc(), 'replyTo' => $event->message->getReplyTo(), 'subject' => $event->message->getSubject(), 'sent' => $event->isSuccessful];
+});
+$p->getEmails()->on('beforeSendEditorEmail', function($event) use (&$out) {
+    $out['ownerStatuses'][] = $event->submission->getOwner()?->getStatus();
 });
 if ($context['twigSandbox'] ?? false) {
     Craft::$app->getConfig()->getGeneral()->enableTwigSandbox = true;
@@ -86,12 +108,30 @@ if (isset($context['requiredField'])) {
         }
     }
 }
+
+if ($context['numberField'] ?? false) {
+    // The field is kept for later runs, and is only on the entry type for this request.
+    if (!$app->getFields()->getFieldByHandle('quantity')) {
+        $app->getConfig()->getGeneral()->allowAdminChanges = true;
+        $quantity = new craft\fields\Number(['name' => 'Quantity', 'handle' => 'quantity', 'defaultValue' => 5]);
+        if (!$app->getFields()->saveField($quantity)) {
+            throw new RuntimeException(json_encode($quantity->getErrors()));
+        }
+        $app->getProjectConfig()->saveModifiedConfigData();
+    }
+    $numberTab = $app->getEntries()->getEntryTypeById($f['typeId'])->getFieldLayout()->getTabs()[0];
+    $numberTab->setElements(array_merge($numberTab->getElements(), [new craft\fieldlayoutelements\CustomField($app->getFields()->getFieldByHandle('quantity'), ['uid' => $context['numberField']])]));
+}
 if ($context['cancelMail'] ?? false) {
     foreach (['beforeSendEditorEmail', 'beforeSendReviewerEmail', 'beforeSendPublisherEmail'] as $eventName) {
         $p->getEmails()->on($eventName, fn($event) => $event->isValid = false);
     }
 }
 
+if ($context['primarySiteOnly'] ?? false) {
+    $section = $app->getEntries()->getSectionById($f['sectionId']);
+    $section->setSiteSettings([$section->getSiteSettings()[$f['sites'][0]]]);
+}
 if (array_key_exists('versioning', $context)) {
     $app->getEntries()->getSectionById($f['sectionId'])->enableVersioning = $context['versioning'];
 }

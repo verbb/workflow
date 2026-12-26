@@ -9,6 +9,7 @@ use craft\helpers\ArrayHelper;
 use craft\helpers\Cp;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\Json;
+use craft\models\Section;
 use craft\web\Controller;
 
 use yii\web\BadRequestHttpException;
@@ -25,13 +26,14 @@ class ElementsController extends Controller
         $this->requirePostRequest();
 
         // Create a draft entry for the section
-        $siteId = $this->request->getParam('siteId', Craft::$app->getSites()->getPrimarySite()->id);
         $sectionId = $this->request->getRequiredParam('sectionId');
         $section = Craft::$app->getEntries()->getSectionById($sectionId);
 
         if (!$section) {
             throw new BadRequestHttpException('Section invalid.');
         }
+
+        $siteId = $this->request->getParam('siteId') ?? $this->_getDefaultSiteId($section);
 
         // Craft's action reads the same dates from the request, but doesn't allow for blank ones. They're set on the draft below.
         $bodyParams = $this->request->getBodyParams();
@@ -63,7 +65,14 @@ class ElementsController extends Controller
             throw new BadRequestHttpException('Unable to create draft entry.');
         }
 
+        // The draft was only just created, so copy its content to every site, as Craft does for new entries
+        $entry->setIsFresh();
+        $entry->propagateAll = true;
+
         $this->_populateEntryModel($entry);
+
+        // Otherwise a field that was sent blank gets its default value on the other sites
+        $entry->setIsFresh(false);
 
         if (!Craft::$app->getElements()->canSave($entry, static::currentUser())) {
             throw new ForbiddenHttpException('User not authorized to save this draft.');
@@ -100,6 +109,19 @@ class ElementsController extends Controller
     {
         // Craft's date inputs post the date and time separately
         return is_array($value) ? empty($value['date']) && empty($value['time']) && empty($value['datetime']) : empty($value);
+    }
+
+    private function _getDefaultSiteId(Section $section): int
+    {
+        $sitesService = Craft::$app->getSites();
+        $currentSiteId = $sitesService->getCurrentSite()->id;
+
+        // Entries can only be created on a site that the section is on and the user can edit
+        if (in_array($currentSiteId, $section->getSiteIds()) && in_array($currentSiteId, $sitesService->getEditableSiteIds())) {
+            return $currentSiteId;
+        }
+
+        return $sitesService->getPrimarySite()->id;
     }
 
     private function _populateEntryModel(Entry $entry): void

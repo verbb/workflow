@@ -63,6 +63,11 @@ if (isset($input['saveOther'])) {
     }, append: !$isBefore);
 }
 
+if (isset($input['disabledSite'])) {
+    Closure::bind(function(int $id) {
+        unset($this->_enabledSitesById[$id]);
+    }, $app->getSites(), craft\services\Sites::class)($input['disabledSite']);
+}
 try {
     $target = $input['target'] ?? null;
     require __DIR__ . '/mutations.php';
@@ -120,6 +125,12 @@ try {
 
             if (!$app->getElements()->saveElement($entry)) {
                 throw new RuntimeException(json_encode($entry->getErrors()));
+            }
+            if (isset($context['addedSite'])) {
+                $entry->setEnabledForSite([$siteId => true, $context['addedSite'] => true]);
+                if (!$app->getElements()->saveElement($entry)) {
+                    throw new RuntimeException(json_encode($entry->getErrors()));
+                }
             }
         }
 
@@ -180,6 +191,21 @@ try {
                 $app->getDrafts()->applyDraft($entry);
             } finally {
                 $out['outdated'] = craft\helpers\ElementHelper::isOutdated($entry);
+            }
+
+        } elseif ($input['alter'] === 'mergeCanonical') {
+            $app->getElements()->mergeCanonicalChanges($entry);
+
+        } elseif ($input['alter'] === 'moveUnderNewEntry') {
+            $parent = new craft\elements\Entry(['sectionId' => $entry->sectionId, 'typeId' => $entry->typeId, 'siteId' => $siteId, 'title' => 'Parent']);
+            $parent->setAuthorIds([$f['users']['canonicalEditor']]);
+            $parent->setFieldValue('summary', 'Parent summary');
+            if (!$app->getElements()->saveElement($parent)) {
+                throw new RuntimeException(json_encode($parent->getErrors()));
+            }
+            $entry->setParentId($parent->id);
+            if (!$app->getElements()->saveElement($entry)) {
+                throw new RuntimeException(json_encode($entry->getErrors()));
             }
         } elseif ($input['alter'] === 'deleteDraft') {
             if (!$app->getElements()->deleteElement($entry, true)) {
@@ -269,7 +295,9 @@ try {
             craft\helpers\ArrayHelper::setValue($namespaced, rtrim(preg_replace('/[\[\]]+/', '.', $input['namespace']), '.'), $body);
         }
         $request->setBodyParams($namespaced ?? $body);
-
+        if (isset($body['action'])) {
+            $request->checkIfActionRequest(true, false, false);
+        }
         if (isset($input['barrier'])) {
             $directory = $input['barrier']['directory'];
 
@@ -293,6 +321,11 @@ try {
 
         $response = $app->runAction($input['route'], $input['params'] ?? []);
 
+
+        if ($input['endRequest'] ?? false) {
+            // Craft records what a draft changed on its entry at this point.
+            $app->trigger($app::EVENT_AFTER_REQUEST);
+        }
         if (($input['renderResponse'] ?? false) && $response?->format === craft\web\TemplateResponseFormatter::FORMAT) {
             (new craft\web\TemplateResponseFormatter())->format($response);
             $out['html'] = $response->content;
@@ -308,6 +341,13 @@ try {
             $out['actions'] = $response->data['actions'];
         }
 
+        $out['bodyHtml'] = is_array($response?->data) ? $response->data['bodyHtml'] ?? null : null;
+        if ($input['editorContent'] ?? false) {
+            // What Craft's Preview has of the editor, which leaves out the sidebar.
+            $screen = $response->getBehavior(craft\web\CpScreenResponseBehavior::NAME);
+            ($screen->prepareScreen)($response, 'editor');
+            $out['editorContent'] = is_callable($screen->contentHtml) ? ($screen->contentHtml)() : $screen->contentHtml;
+        }
         $out['httpStatus'] = $response?->statusCode;
         $out['redirect'] = $response?->getHeaders()->get('location');
 
@@ -385,7 +425,6 @@ if ($target) {
     if ($input['inspectSidebar'] ?? false) {
         $out['sidebar'] = $entry->getSidebarHtml(false);
     }
-
     if ($input['inspectForms'] ?? false) {
         // Record whether Workflow made each edit form static, after its own form handler has run.
         $formStatic = null;
@@ -432,6 +471,9 @@ if ($target) {
     $out['revisionCount'] = (int)(new craft\db\Query())->from(craft\db\Table::REVISIONS)->where(['canonicalId' => $target['canonicalId']])->count();
 }
 
+// Messages that would be shown on the next page this person opens. Reading one stops it being kept, so count them first.
+$out['keptMessages'] = count(array_filter($app->getSession()->get($app->getSession()->flashParam, []), fn($count) => $count < 0));
+$out['notice'] = $app->getSession()->getNotice();
 $out['error'] = $app->getSession()->getError();
 ob_end_clean();
 echo json_encode($out, JSON_THROW_ON_ERROR);

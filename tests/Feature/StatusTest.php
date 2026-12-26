@@ -100,3 +100,62 @@ it('handles a submission whose entry has the longest title Craft allows', functi
     expect($approved['submission']['status'])->toBe('approved');
     expect($approved['canonical']['summary'])->toBe('Revised summary');
 });
+
+it('publishes new entries when their submission is approved', function(int $site, string $path, array $dates, string $status) {
+    $fixture = workflowSubmission('frontend', $site);
+    expect($fixture['entry']['enabled'])->toBeFalse();
+    if ($dates) {
+        workflowAssertSuccess(workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'alter' => 'attributes', 'attributes' => $dates]));
+    }
+    $result = $path === 'status' ? workflowStatus($fixture) : workflowApprove($fixture);
+    workflowAssertSuccess($result);
+    expect($result['submission']['status'])->toBe('approved');
+    expect($result['canonical']['status'])->toBe($status);
+})->with([0, 1])->with(['status', 'editor'])->with([
+    'no dates' => [[], 'live'],
+    'a post date that has not come yet' => [['postDate' => '2100-01-01 10:00'], 'pending'],
+    'an expiry date that has passed' => [['expiryDate' => '2020-01-01 10:00'], 'expired'],
+]);
+
+it('keeps a draft of an existing entry disabled when its submission is approved', function() {
+    $fixture = workflowSubmission('draft');
+    $disabled = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'alter' => 'attributes', 'attributes' => ['enabled' => false]]);
+    workflowAssertSuccess($disabled);
+    $result = workflowStatus($fixture);
+    workflowAssertSuccess($result);
+    expect($result['canonical']['enabled'])->toBeFalse();
+    expect($result['submission']['complete'])->toBeTrue();
+});
+
+it('gives a draft without a post date one when its submission is approved', function() {
+    $fixture = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor']);
+    // Craft adds the date itself if it merges the draft, which it does when both were saved in the same second.
+    craft\helpers\Db::update(craft\db\Table::ELEMENTS, ['dateUpdated' => craft\helpers\Db::prepareDateForDb(new DateTime('-1 hour'))], ['id' => $fixture['target']['canonicalId']], [], false);
+    $submitted = workflowEdit($fixture, 'editor', ['workflow-action' => 'save-submission', 'postDate' => ['date' => '', 'time' => '']]);
+    workflowAssertSuccess($submitted);
+    $draft = craft\elements\Entry::find()->id($fixture['target']['elementId'])->siteId($fixture['target']['siteId'])->drafts()->status(null)->one();
+    expect($draft->enabled)->toBeTrue();
+    expect($draft->postDate)->toBeNull();
+    $result = workflowStatus($submitted);
+    workflowAssertSuccess($result);
+    expect($result['submission']['status'])->toBe('approved');
+    expect($result['canonical']['status'])->toBe('live');
+});
+
+it('does not keep its message for the next page when a slideout or the index shows its own', function() {
+    $submitted = workflowSubmission('draft');
+    expect($submitted['keptMessages'])->toBe(0);
+    $rejected = workflowAction($submitted, 'reject-submission');
+    workflowAssertSuccess($rejected);
+    expect($rejected['keptMessages'])->toBe(0);
+    $resubmitted = workflowResubmit($rejected);
+    expect(workflowApprove($resubmitted)['keptMessages'])->toBe(0);
+
+    // The entry's own page and front-end forms are loaded again, so they still need it.
+    $page = workflowAction(workflowSubmission('draft'), 'reject-submission', overrides: ['json' => false]);
+    expect($page['submission']['status'])->toBe('rejected');
+    expect($page['keptMessages'])->toBeGreaterThan(0);
+    $frontend = workflowRequest(['route' => 'workflow/elements/save-entry', 'cp' => false, 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission', 'title' => 'Message ' . bin2hex(random_bytes(5)), 'enabled' => true, 'fields' => ['summary' => 'Sent as JSON']]]);
+    workflowAssertSuccess($frontend);
+    expect($frontend['keptMessages'])->toBeGreaterThan(0);
+});

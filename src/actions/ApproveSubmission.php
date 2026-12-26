@@ -13,8 +13,6 @@ use craft\events\ElementEvent;
 use craft\events\ModelEvent;
 use craft\helpers\DateTimeHelper;
 
-use DateTime;
-
 class ApproveSubmission extends Action
 {
     // Static Methods
@@ -44,12 +42,15 @@ class ApproveSubmission extends Action
 
         // Automatically set the entry "live", saving users from having to enable and set a post date manually.
         $event->sender->enabled = true;
-        $event->sender->enabledForSite = true;
+        $event->sender->enabledForSite = $this->_getEnabledForSite($event->sender);
         $event->sender->setScenario(Element::SCENARIO_LIVE);
 
         if (($postDate = $request->getBodyParam('postDate')) !== null) {
-            $event->sender->postDate = DateTimeHelper::toDateTime($postDate) ?: new DateTime();
+            $event->sender->postDate = DateTimeHelper::toDateTime($postDate) ?: null;
         }
+
+        // Craft has already done this for entries that were enabled before now.
+        Workflow::$plugin->getSubmissions()->setDefaultPostDate($event->sender);
 
         // We also need to validate notes fields, if required before we save the entry
         if ($settings->getPublisherNotesRequired($currentSite) && !trim($workflowNotes)) {
@@ -80,5 +81,22 @@ class ApproveSubmission extends Action
             'action' => $element->getIsDraft() ? 'elements/apply-draft' : 'elements/save',
             'redirect' => '{cpEditUrl}',
         ];
+    }
+
+
+    // Private Methods
+    // =========================================================================
+
+    private function _getEnabledForSite(ElementInterface $element): array
+    {
+        $enabledForSite = [];
+
+        // Craft has already set any statuses that were posted for the entry's other sites
+        foreach (Craft::$app->getSites()->getAllSiteIds(true) as $siteId) {
+            $enabledForSite[$siteId] = $element->getEnabledForSite($siteId);
+        }
+
+        // The ones that weren't posted have to stay as they are
+        return array_replace(array_filter($enabledForSite, fn(?bool $enabled) => $enabled !== null), [$element->siteId => true]);
     }
 }

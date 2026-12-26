@@ -86,6 +86,27 @@ it('shows a change of zone on dates that keep their own', function(bool $showTim
     }
 })->with(['its own time zone' => true, 'the time zone of whoever saved it' => false]);
 
+it('ignores values that older reviews did not store', function() {
+    $content = verbb\workflow\Workflow::$plugin->getContent();
+    $stored = ['title' => 'Same', 'parentId' => 5, 'otherAuthorIds' => [7], 'siteStatuses' => [Craft::$app->getSites()->getPrimarySite()->uid => true]];
+    expect($content->getDiff(['title' => 'Same'], $stored))->toBe([]);
+    expect(array_keys($content->getDiff([], $stored)))->toEqualCanonicalizing(array_keys($stored));
+});
+
+it('compares the status of sites that still exist', function() {
+    $content = verbb\workflow\Workflow::$plugin->getContent();
+    $site = Craft::$app->getSites()->getPrimarySite();
+    expect($content->getDiff(['siteStatuses' => [$site->uid => true, 'deleted-site' => true]], ['siteStatuses' => [$site->uid => true]]))->toBe([]);
+    expect($content->getDiff(['siteStatuses' => [$site->uid => true]], ['siteStatuses' => [$site->uid => false]])['siteStatuses'])->toHaveKey($site->handle);
+});
+
+it('tracks the order of additional authors', function() {
+    $content = verbb\workflow\Workflow::$plugin->getContent();
+    expect($content->getDiff(['otherAuthorIds' => [7, 9]], ['otherAuthorIds' => [7, 9]]))->toBe([]);
+    expect($content->getDiff([], ['otherAuthorIds' => []]))->toBe([]);
+    expect($content->getDiff(['otherAuthorIds' => [7, 9]], ['otherAuthorIds' => [9, 7]]))->toEqual(['otherAuthorIds' => ['type' => 'change', 'oldvalue' => '7, 9', 'newvalue' => '9, 7']]);
+});
+
 it('excludes reviewer stage metadata from content differences and revision attributes', function() {
     $content = verbb\workflow\Workflow::$plugin->getContent();
     expect($content->getDiff(['title' => 'Same'], ['title' => 'Same', 'reviewerGroupUid' => 'stage-uid']))->toBe([]);
@@ -122,3 +143,12 @@ it('gives fields with named values a change type', function(array $old, array $n
     'link' => [['value' => 'https://old.example.test', 'type' => 'url'], ['value' => 'https://new.example.test', 'type' => 'email']],
     'content block' => [['fields' => ['summary' => 'Old']], ['fields' => ['summary' => 'New']]],
 ]);
+
+it('indexes reviews by submission once when upgrading', function() {
+    ob_start();
+    expect((new verbb\workflow\migrations\m261225_000000_reviews_submission_index())->safeUp())->toBeTrue();
+    ob_end_clean();
+    $schema = Craft::$app->getDb()->getSchema();
+    $indexes = $schema->getTableIndexes($schema->getRawTableName(verbb\workflow\records\Review::tableName()), true);
+    expect(array_filter($indexes, fn($index) => $index->columnNames === ['submissionId']))->toHaveCount(1);
+});

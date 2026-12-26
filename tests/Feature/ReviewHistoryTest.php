@@ -198,6 +198,38 @@ it('shows the submitted content of a review from Workflow 1', function() {
     expect($blocks[0]->getFieldValue('summary'))->toBe('Original nested content');
 });
 
+it('does not count a disabled block as a change in the next review', function() {
+    $block = fn(string $title, string $enabled) => ['type' => 'textBlock', 'title' => $title, 'enabled' => $enabled, 'fields' => ['summary' => $title . ' content']];
+    $body = ['sortOrder' => ['new1', 'new2'], 'entries' => ['new1' => $block('First block', '1'), 'new2' => $block('Disabled block', '')]];
+    $rejected = workflowAction(workflowSubmission('draft'), 'reject-submission');
+    $submitted = workflowResubmit($rejected, overrides: ['body' => ['fields' => ['body' => $body]]]);
+    workflowAssertSuccess($submitted);
+    $again = workflowAction($submitted, 'reject-submission');
+    workflowAssertSuccess($again);
+
+    $titles = array_map(function($result) {
+        $data = verbb\workflow\Workflow::$plugin->getReviews()->getReviewById($result['submission']['reviewId'])->data;
+        $blocks = array_values(array_filter($data['fields'], fn($key) => str_starts_with($key, 'body:'), ARRAY_FILTER_USE_KEY))[0] ?? [];
+        return array_column($blocks, 'title');
+    }, [$submitted, $again]);
+    expect($titles)->toBe([['First block'], ['First block']]);
+});
+
+it('does not count a Content Block that was left blank as a change', function() {
+    $fixture = workflowSubmission('draft', context: ['propagation' => 'all', 'enabledSections' => '*', 'nestedContent' => true]);
+    $content = verbb\workflow\Workflow::$plugin->getContent();
+    Craft::$app->getFields()->refreshFields();
+    $key = 'callout:' . Craft::$app->getFields()->getFieldByHandle('callout')->id;
+
+    // Craft doesn't save a Content Block until it's shown, so the first review can have nothing for it.
+    $before = verbb\workflow\Workflow::$plugin->getReviews()->getReviewById($fixture['submission']['reviewId'])->data;
+    unset($before['fields'][$key]);
+    $withText = fn(?string $text) => array_replace_recursive($before, ['fields' => [$key => ['fields' => ['summary' => $text]]]]);
+    expect($content->getDiff($before, $withText(null)))->toBe([]);
+    expect($content->getDiff($withText(null), $before))->toBe([]);
+    expect($content->getDiff($before, $withText('Callout text')))->not->toBe([]);
+});
+
 it('requires management permission to delete a review', function(string $user, bool $allowed) {
     $fixture = workflowSubmission('draft');
     $approved = workflowApprove($fixture);
@@ -290,3 +322,36 @@ it('names each toggle in the Workflow panel after its heading', function(string 
         expect(trim($labels->item(0)->textContent))->not->toBeEmpty();
     }
 })->with([['editor', 4], ['reviewerOne', 4], ['publisher', 4]]);
+
+it('does not count a change to a block’s field layout as a change to its content', function() {
+    $fixture = workflowSubmission('draft', context: ['complexContent' => true, 'removedSwitch' => true]);
+    $content = verbb\workflow\Workflow::$plugin->getContent();
+    $data = verbb\workflow\Workflow::$plugin->getReviews()->getReviewById($fixture['submission']['reviewId'])->data;
+    $key = current(array_filter(array_keys($data['fields']), fn($key) => str_starts_with($key, 'body:')));
+    $blockId = array_key_first($data['fields'][$key]);
+    $withFields = function(array $fields) use ($data, $key, $blockId) {
+        $data['fields'][$key][$blockId]['fields'] = $fields;
+        return $data;
+    };
+    $before = $withFields(['summary' => 'First', 'localizedSummary' => 'Second']);
+
+    // Moved, added and removed fields.
+    expect($content->getDiff($before, $withFields(['localizedSummary' => 'Second', 'summary' => 'First'])))->toBe([]);
+    expect($content->getDiff($before, $withFields(['summary' => 'First', 'contactEmail' => null, 'relatedEntries' => [], 'localizedSummary' => 'Second'])))->toBe([]);
+    expect($content->getDiff($withFields(['summary' => 'First', 'contactEmail' => null, 'localizedSummary' => 'Second']), $before))->toBe([]);
+
+    // Real changes made at the same time.
+    expect($content->getDiff($before, $withFields(['localizedSummary' => 'Changed', 'summary' => 'First'])))->not->toBe([]);
+    expect($content->getDiff($before, $withFields(['localizedSummary' => 'First', 'summary' => 'Second'])))->not->toBe([]);
+    expect($content->getDiff($before, $withFields(['localizedSummary' => null, 'summary' => 'First'])))->not->toBe([]);
+
+    // A lightswitch is never blank, and this one has since been removed from the layout.
+    Craft::$app->getFields()->refreshFields();
+    expect($content->getDiff($withFields(['summary' => 'First', 'removedSwitch' => false, 'localizedSummary' => 'Second']), $before))->toBe([]);
+    expect($content->getDiff($withFields(['summary' => 'First', 'removedSwitch' => true, 'localizedSummary' => 'Second']), $before))->not->toBe([]);
+
+    // A review from before the field was changed to Matrix.
+    $old = $data;
+    $old['fields'][$key] = [123, 456];
+    expect($content->getDiff($old, $data))->not->toBe([]);
+});

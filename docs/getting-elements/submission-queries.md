@@ -142,7 +142,7 @@ $submissions = \verbb\workflow\elements\Submission::find()
 ::: reference
 ### `editorId`
 
-Narrows the query results to submissions whose latest editor review was made by a user, per their ID. The editor is the person who submitted the entry for review.
+Narrows the query results based on the submission's editor, per their user ID. The editor is the person who submitted the entry for review, even when a publisher later revokes it.
 
 | Value | Fetches submissions…
 | - | -

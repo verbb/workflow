@@ -38,6 +38,39 @@ it('uses the name Craft shows for entries without a title', function(?string $fo
     'with a label that the Twig sandbox does not allow' => ['{% if craft.app %}Quote: {summary}{% endif %}', 'Quote: Submitted content', true],
 ]);
 
+it('uses the approved title in emails about the approval', function(string $method) {
+    $fixture = workflowSubmission('draft', context: ['notifications' => true]);
+    $title = $fixture['entry']['title'];
+    expect($title)->toEndWith(' revised');
+    $result = $method === 'panel' ? workflowApprove($fixture) : workflowStatus($fixture);
+    workflowAssertSuccess($result);
+    expect($result['mail'])->toHaveCount(2);
+
+    foreach ($result['mail'] as $mail) {
+        expect($mail['subject'])->toContain("\"$title\"");
+    }
+})->with(['panel', 'status']);
+
+it('reads the entry again once its draft is approved', function() {
+    $fixture = workflowSubmission('draft');
+    $submission = verbb\workflow\elements\Submission::find()->id($fixture['submission']['id'])->siteId($fixture['target']['siteId'])->status(null)->one();
+    $before = $submission->getOwner()->title;
+    workflowAssertSuccess(workflowStatus($fixture));
+    expect($submission->getOwner()->title)->toBe($before);
+    $submission->clearOwner();
+    expect($submission->getOwner()->title)->toBe($before . ' revised');
+    expect($submission->title)->toContain("“$before revised”");
+});
+
+it('reads the entry as approved for a submission without a draft', function(string $method) {
+    $fixture = workflowSubmission('canonical', context: ['notifications' => true]);
+    expect($fixture['entry']['enabled'])->toBeFalse();
+    $result = $method === 'panel' ? workflowApprove($fixture) : workflowStatus($fixture);
+    workflowAssertSuccess($result);
+    expect($result['canonical']['enabled'])->toBeTrue();
+    expect($result['ownerStatuses'])->toBe(array_fill(0, 2, $result['canonical']['status']));
+})->with(['panel', 'status']);
+
 it('sends the editor one notification after rejection', function(string $action, string $user) {
     $fixture = workflowSubmission('draft', context: ['reviewStages' => 1, 'notifications' => true]);
     $result = workflowAction($fixture, $action, $user);
@@ -60,6 +93,34 @@ it('honours notification settings and cancellation', function(array $context, in
     'cancelled by event' => [['notifications' => true, 'cancelMail' => true], 0],
 ]);
 
+it('only says an entry was published when its approval made it live', function(array $attributes, string $status, int $count, string $method) {
+    $fixture = workflowSubmission('draft', context: ['notifications' => true]);
+    $changed = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'alter' => 'attributes', 'attributes' => $attributes]);
+    workflowAssertSuccess($changed);
+    $fixture['entry'] = $changed['entry'];
+    $result = match ($method) {
+        'panel' => workflowApprove($fixture, 'approve-apply-submission'),
+        'status' => workflowStatus($fixture),
+        'mcp' => workflowMcp('workflow_submissions_approve', ['submissionId' => $fixture['submission']['id']], 'publisher', $fixture),
+    };
+    expect($result['exception'] ?? null)->toBeNull();
+    expect($result['submission']['status'])->toBe('approved');
+    expect($result['canonical']['status'])->toBe($status);
+    expect(array_column($result['mail'], 'subject'))->toHaveCount($count);
+    expect($result['mail'][0]['subject'])->toContain('has been approved');
+
+    if ($method === 'panel') {
+        expect($result['notice'])->toBe($status === 'live' ? 'Entry approved and published.' : 'Submission approved.');
+    } elseif ($method === 'mcp') {
+        expect($result['mcp']['result']['published'])->toBe($status === 'live');
+    }
+})->with([
+    'disabled' => [['enabledForSite' => false], 'disabled', 1],
+    'expired' => [['postDate' => '2019-01-01 00:00:00', 'expiryDate' => '2020-01-01 00:00:00'], 'expired', 1],
+    'scheduled' => [['postDate' => '2099-01-01 00:00:00'], 'pending', 2],
+    'live' => [[], 'live', 2],
+])->with(['panel', 'status', 'mcp']);
+
 it('does not send approval mail for failures or repeated requests', function(string $failure) {
     $fixture = workflowSubmission('draft', context: ['notifications' => true]);
     if ($failure === 'repeat') {
@@ -81,6 +142,15 @@ it('can notify editors of reviewer approval with reviewer reply details', functi
     $editorMail = array_values(array_filter($result['mail'], fn($mail) => isset($mail['to']['editor@example.test'])))[0];
     expect(array_keys($editorMail['replyTo']))->toBe(['reviewerOne@example.test']);
     expect(array_keys($editorMail['cc']))->toBe(['reviewerOne@example.test']);
+});
+
+it('notifies editors of a reviewer rejection with reviewer reply details', function() {
+    $fixture = workflowSubmission('draft', context: ['reviewStages' => 1, 'notifications' => true, 'editorNotificationsOptions' => ['replyToReviewer', 'ccReviewer']]);
+    $result = workflowAction($fixture, 'reject-review', 'reviewerOne');
+    workflowAssertSuccess($result);
+    expect($result['mail'])->toHaveCount(1);
+    expect(array_keys($result['mail'][0]['replyTo']))->toBe(['reviewerOne@example.test']);
+    expect(array_keys($result['mail'][0]['cc']))->toBe(['reviewerOne@example.test']);
 });
 
 it('sends every default notification with the Twig sandbox enabled', function() {

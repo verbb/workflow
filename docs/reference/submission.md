@@ -89,7 +89,7 @@ In addition, there are several other attributes and functions that are set at th
 
 **Type:** `craft\elements\User|null`
 
-The user as the editor role, if applicable to the most recent (last-submitted) [Review](docs:reference/review).
+The user who submitted the entry for review.
 :::
 
 ::: reference
@@ -97,7 +97,7 @@ The user as the editor role, if applicable to the most recent (last-submitted) [
 
 **Type:** `int|null`
 
-The ID of the user as the editor role, if applicable to the most recent (last-submitted) [Review](docs:reference/review).
+The ID of the user who submitted the entry for review.
 :::
 
 ::: reference

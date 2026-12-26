@@ -137,7 +137,7 @@ Whether email notifications should be delivered to publishers when editors submi
 
 **Type:** `bool` · **Default:** `false`
 
-Whether email notifications should be delivered to the entry author when approved and published by a Publisher.
+Whether email notifications should be delivered to the entry author when approved and published by a Publisher. It isn’t sent if the entry is disabled or expired after the approval.
 :::
 
 

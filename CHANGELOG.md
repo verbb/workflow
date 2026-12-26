@@ -12,6 +12,15 @@
 - Changed the notes field in the entry sidebar to grow as editors, reviewers and publishers type. ([#825](https://github.com/verbb/workflow/issues/825))
 - Changed drafts awaiting approval on one site to no longer be publishable from another site until they’re approved.
 - Changed **Lock Draft Submissions** to also lock nested entries, and content that other sites share with a submitted entry. Content that’s translated separately for each site can still be edited.
+- Changed approving a new entry from the Submissions index, its edit page or MCP to always publish it, as approving from the entry already does. An entry that was submitted disabled previously stayed disabled.
+- Changed approvals from the Submissions index, a submission’s edit page and MCP to be refused when the entry has invalid content on another site, as they are from the entry’s own page.
+- Changed front-end submissions without a `siteId` to save to the site the form is on, instead of the primary site. Add a `siteId` input to choose another site.
+- Changed front-end submissions to fill in translated fields on the entry’s other sites, as Craft does for new entries. They were previously left blank.
+- Changed the Pending status for submission queries to include submissions that a reviewer has approved and that are waiting for the next approval.
+- Changed editors to receive the reviewer notification when a reviewer rejects their submission, instead of the publisher one. If you’ve customised the publisher message, check the reviewer message too.
+- Changed the `workflowNotes` template variable to hold notes as they were typed after a front-end entry fails to save. Remove the `raw` filter from templates that print it.
+- Changed the published author notification to no longer be sent when an entry is disabled or expired after its approval.
+- Changed approving multiple submissions for the same entry at once to approve one at a time, so that earlier changes aren’t lost.
 - Improved the performance of the Submissions index and the Workflow panel for entries with a long review history.
 - Improved the performance of editing entries with many Matrix blocks.
 
@@ -27,6 +36,12 @@
 - Fixed an error when approving a submission from the Submissions index or edit page with “Publisher Submission Notes Required” on.
 - Fixed an error page when a submission’s draft couldn’t be approved because of invalid content.
 - Fixed drafts being refused approval over content that had since been corrected in the live entry.
+- Fixed approving a draft overwriting newer live edits, when the draft had been opened on another site while it was locked.
+- Fixed an error when approving a draft that was submitted from a site its live entry wasn’t on yet.
+- Fixed drafts submitted before Workflow 3.0.6 not being able to be approved, revoked or resubmitted.
+- Fixed Approve and Publish ignoring changes to an entry’s status for other sites.
+- Fixed entries being left pending when they were approved without a post date.
+- Fixed entries with the same title getting the same URL on other sites when approved from the Submissions index or edit page.
 - Fixed submissions that couldn’t be approved, rejected or revoked when their entry has a long title.
 - Fixed the Submissions index failing after a section with a submitted draft was deleted.
 - Fixed the Submissions index offering the primary site’s status options when showing another site.
@@ -41,9 +56,15 @@
 - Fixed users who are both editors and publishers, or editors and reviewers, not seeing their approval actions on an entry after an earlier reviewer had approved it.
 - Fixed editors being shown actions they can’t use on another editor’s draft or submission.
 - Fixed the Workflow panel showing for nested entries, where it couldn’t be used.
+- Fixed “Delete draft” and “Save as a new entry” doing nothing on a submitted draft.
+- Fixed “Revoke submission” not working with the keyboard on an entry’s edit page.
 - Fixed “Editor Submission Notes Required” using the primary site’s setting for entries on other sites.
 - Fixed an entry not saying that notes are required when submitting or approving it from a slideout, or when applying its draft.
 - Fixed a refused submission in a slideout being submitted by the next autosave.
+- Fixed creating a submitted entry from Preview ignoring a decision that someone else had made since.
+- Fixed publisher notes not being saved when a submitted entry is created from Preview.
+- Fixed a missing error message when Workflow refuses a change made in Preview.
+- Fixed messages for actions in slideouts and the Submissions index appearing on the next page.
 - Fixed an error when submitting a front-end form with a blank post or expiry date.
 - Fixed refused front-end submissions ending in a server error instead of saying why.
 - Fixed “View changes” not working after opening another entry in a slideout.
@@ -58,16 +79,23 @@
 - Fixed an error when comparing reviews after a field in their nested content is renamed or deleted.
 - Fixed reviews not being comparable when the entry’s previous section or entry type had been deleted.
 - Fixed Total Changes on a submission’s edit page counting too few changes.
+- Fixed disabled Matrix blocks and blank Content Blocks being counted as a change when a submission is approved or rejected.
+- Fixed content being counted as changed between reviews when a nested field layout was changed.
 - Fixed unchanged dates showing as changes when reviews were made in different time zones.
 - Fixed older reviews showing an entry’s current content for fields that were added or renamed since.
 - Fixed “Compare” being offered for submissions whose entry has been deleted.
 - Fixed the MCP submission summary listing newer edits to the live entry as changes.
+- Fixed changes to an entry’s status on a site, its parent and its additional authors not being recorded for submissions.
+- Fixed a submission’s editor changing to the publisher or admin who revoked it.
 - Fixed Norwegian notification emails leaving out review notes, or not being sent.
 - Fixed notification emails and submission names being blank for entries without a title.
+- Fixed approval notifications using an entry’s title, content and address from before it was approved.
+- Fixed the approval notice, and the MCP approval tool, saying that an entry was published when it wasn’t live after the approval.
 - Fixed special characters in review notes being encoded again when a saved review is saved by custom code.
 - Fixed GraphQL queries returning a submission’s previous status after a review was deleted, or a reviewer approved it through MCP.
 - Fixed an error when calling `exists()` on a submission query ordered by `lastReviewDate`.
 - Fixed the Submissions widget listing a submission more than once when showing all sites.
+- Fixed slow performance on PostgreSQL when sorting or filtering a large number of submissions.
 - Fixed section names showing HTML entities in the permissions settings.
 - Fixed the New entry button disappearing from the entries index after opening a submitted draft in a slideout.
 - Fixed the setup checklist not linking to creating a user group on Craft Enterprise.

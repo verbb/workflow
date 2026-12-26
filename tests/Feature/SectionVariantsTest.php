@@ -15,6 +15,35 @@ it('submits and approves singles structures and different propagation policies',
     }
 })->with(['single', 'structure'])->with(['all', 'none'])->with([0, 1]);
 
+it('approves a draft submitted on a site that its live entry is not on yet', function(string $method) {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $context = ['propagation' => 'custom', 'enabledSections' => '*'];
+    $draft = workflowRequest(['fixture' => 'draft', 'author' => 'editor', 'user' => 'editor', 'siteId' => $sites[0], 'context' => $context + ['addedSite' => $sites[1]]]);
+    expect($draft['exception'] ?? null)->toBeNull();
+    expect($draft['localizations'])->toHaveCount(1);
+    $target = ['siteId' => $sites[1]] + $draft['target'];
+    $submitted = workflowRequest(['route' => 'elements/save-draft', 'target' => $target, 'siteId' => $sites[1], 'user' => 'editor', 'context' => $context, 'body' => ['workflow-action' => 'save-submission', 'enabled' => true, 'enabledForSite' => true, 'fields' => ['summary' => 'Submitted on the added site']]]);
+    workflowAssertSuccess($submitted);
+    $submission = fn() => verbb\workflow\elements\Submission::find()->id($submitted['submission']['id'])->siteId($sites[1])->status(null)->one();
+    $title = $submission()->title;
+
+    $result = match ($method) {
+        'panel' => workflowApprove($submitted),
+        'apply' => workflowApprove($submitted, overrides: ['body' => ['workflow-action' => null]]),
+        'status' => workflowStatus($submitted, 'approved'),
+    };
+    workflowAssertSuccess($result);
+
+    expect($submission()->isComplete)->toBeTrue()
+        ->and($submission()->isPending)->toBeFalse()
+        ->and(array_column($result['localizations'], 'summary', 'siteId')[$sites[1]])->toBe('Submitted on the added site');
+    $review = $submission()->getLastReview();
+    expect($review->status)->toBe('approved')
+        ->and($review->elementSiteId)->toBe($sites[1])
+        ->and($review->data['fields'])->toBe($submission()->getReviews()[1]->data['fields'])
+        ->and($title)->toContain('Article ')->not->toContain('Deleted');
+})->with(['panel', 'apply', 'status']);
+
 it('preserves disabled site state when approving and applying content', function() {
     $fixture = workflowSubmission('draft', 1);
     $disabled = workflowRequest(['target' => $fixture['target'], 'siteId' => $fixture['target']['siteId'], 'alter' => 'attributes', 'attributes' => ['enabledForSite' => false]]);
@@ -42,6 +71,23 @@ it('only shows the Workflow panel on the entry being submitted', function() {
     expect($nested['sidebar'])->not->toContain('workflow-pane');
 });
 
+it('keeps the other sites as the publisher set them when publishing', function(string $kind, bool $stored, ?bool $posted, bool $expected) {
+    [$siteId, $otherSiteId] = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $fixture = workflowSubmission($kind);
+    workflowAssertSuccess(workflowRequest(['target' => array_replace($fixture['target'], ['siteId' => $otherSiteId]), 'siteId' => $otherSiteId, 'alter' => 'attributes', 'attributes' => ['enabledForSite' => $stored]]));
+    $sites = $posted === null ? [$siteId => true] : [$siteId => true, $otherSiteId => $posted];
+    $approved = workflowApprove($fixture, overrides: ['body' => ['enabledForSite' => $sites]]);
+    workflowAssertSuccess($approved);
+    $enabled = array_column($approved['localizations'], 'enabledForSite', 'siteId');
+    expect($enabled[$siteId])->toBeTrue();
+    expect($enabled[$otherSiteId])->toBe($expected);
+})->with(['a draft' => 'draft', 'a new entry' => 'cp'])->with([
+    'switched off' => [true, false, false],
+    'switched on' => [false, true, true],
+    'left off' => [false, null, false],
+    'left on' => [true, null, true],
+]);
+
 it('propagates shared fields while preserving other localized content', function() {
     $fixture = workflowSubmission('draft', 1);
     $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
@@ -65,6 +111,20 @@ it('shows section names encoded once in the permissions settings', function() {
     expect($result['exception'] ?? null)->toBeNull();
     expect($result['html'])->toContain('News &lt;b&gt;&amp; Events');
     expect($result['html'])->not->toContain('&amp;amp;');
+});
+
+it('keeps newer live edits after a locked draft is opened on another site', function() {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $fixture = workflowSubmission('draft');
+    // Craft compares whole seconds when it looks for newer live edits.
+    sleep(2);
+    $live = ['elementId' => $fixture['target']['canonicalId'], 'canonicalId' => $fixture['target']['canonicalId'], 'draftId' => null, 'siteId' => $f['sites'][0]];
+    workflowAssertSuccess(workflowRequest(['target' => $live, 'alter' => 'attributes', 'attributes' => ['slug' => 'newer-live-slug']]));
+    workflowAssertSuccess(workflowRequest(['target' => ['siteId' => $f['sites'][1]] + $fixture['target'], 'siteId' => $f['sites'][1], 'user' => 'editor', 'alter' => 'mergeCanonical']));
+    workflowAssertSuccess(workflowApprove($fixture));
+    $entry = craft\elements\Entry::find()->id($fixture['target']['canonicalId'])->siteId($f['sites'][0])->status(null)->one();
+    expect($entry->slug)->toBe('newer-live-slug');
+    expect($entry->getFieldValue('summary'))->toBe('Revised summary');
 });
 
 it('removes nested content and relations only after the draft is approved', function() {

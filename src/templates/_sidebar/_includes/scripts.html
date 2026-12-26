@@ -6,23 +6,27 @@
     {% endcss %}
 
     {% js %}
-        var buttonClicked = false;
+        var $formInputs = $('#main-form').children('input[type="hidden"]');
 
-        {# Disable any type of form submitting unless we're doing a workflow action #}
+        {# Disable any type of form submitting unless we're doing a workflow action, deleting the draft or copying it to a new entry #}
         $(document).on('submit', 'form', function(e) {
-            if (!buttonClicked) {
+            {# Craft adds these inputs just before submitting, whether the button was clicked or pressed with the keyboard #}
+            var isWorkflowAction = $(this).find('input[name="workflow-action"]').length > 0;
+            var action = $(this).find('input[name="action"]').last().val();
+            var isAllowedAction = ['elements/delete-draft', 'elements/delete-for-site', 'elements/duplicate'].indexOf(action) !== -1;
+
+            if (!isWorkflowAction && !isAllowedAction) {
                 e.preventDefault();
+
+                {# Craft submits a copy of the form. Undo what it does first, or the next attempt is ignored or uses this one's inputs #}
+                var editor = $('#main-form').data('elementEditor');
+
+                if (editor && editor.submittingForm && !$(this).is('#main-form')) {
+                    editor.submittingForm = false;
+                    $('#main-form').children('input[type="hidden"]').not($formInputs).remove();
+                    $(this).remove();
+                }
             }
-        });
-
-        {# Allow only workflow actions to submit #}
-        $(document).on('click', '[data-param="workflow-action"]', function(e) {
-            buttonClicked = true;
-
-            // Wait for a moment and submit again
-            setTimeout(function() {
-                $('form:last').submit();
-            }, 100);
         });
 
         {# Remove the submit button #}

@@ -140,6 +140,75 @@ test('native Apply draft completes the pending Workflow submission', async ({pag
     expect(inspect(fixture).submission.reviewCount).toBe(2);
 });
 
+test('editor can delete a submitted draft from its page', async ({page}) => {
+    const fixture = draft(true);
+    await openDraft(page, fixture, 'editor');
+    page.on('dialog', dialog => dialog.accept());
+    await page.locator('#action-btn').click();
+    await page.getByRole('button', {name: 'Delete draft', exact: true}).click();
+    await expect.poll(() => inspect(fixture).draftExists).toBe(false);
+});
+
+test('another editor can copy a submitted draft to a new entry', async ({page}) => {
+    const fixture = draft(true);
+    await openDraft(page, fixture, 'editorTwo');
+    const url = page.url();
+    await page.getByRole('button', {name: 'Save as a new entry', exact: true}).click();
+    await page.waitForURL(newUrl => newUrl.href !== url && newUrl.searchParams.has('draftId'));
+    await expect(page.locator('[name="fields[summary]"]')).toHaveValue(fixture.entry.summary);
+    const result = inspect(fixture);
+    expect(result.submission.pending).toBe(true);
+    expect(result.draftExists).toBe(true);
+    expect(result.entry.summary).toBe(fixture.entry.summary);
+});
+
+for (const key of ['Enter', 'Space']) {
+    test(`editor revokes a submission by pressing ${key}`, async ({page}) => {
+        const fixture = draft(true);
+        await openDraft(page, fixture, 'editor');
+        await page.getByText('Revoke submission', {exact: true}).focus();
+        await page.keyboard.press(key);
+        await expect.poll(() => inspect(fixture).submission.status).toBe('revoked');
+    });
+}
+
+for (const shortcut of ['ControlOrMeta+s', 'ControlOrMeta+Shift+s']) {
+    test(`editor can still revoke a new entry after a blocked ${shortcut}`, async ({page}) => {
+        // Craft autosaves drafts of live entries, and only submits the page for new ones.
+        const created = request({route: 'entries/create', user: 'editor'});
+        const fixture = request({route: 'elements/save-draft', user: 'editor', target: created.target, body: {'workflow-action': 'save-submission', title: 'New article', fields: {summary: 'Submitted content'}}});
+        await openDraft(page, fixture, 'editor');
+        await page.keyboard.press(shortcut);
+        await page.getByText('Revoke submission', {exact: true}).click();
+        await expect.poll(() => inspect(fixture).submission.status).toBe('revoked');
+        await expect(page.locator('#title')).toHaveValue('New article');
+    });
+}
+
+test('submitter can still revoke after a blocked Apply draft', async ({page}) => {
+    const created = request({fixture: 'draft', author: 'canonicalEditor'});
+    const fixture = request({route: 'elements/save-draft', user: 'canonicalEditor', target: created.target, body: {'workflow-action': 'save-submission', enabled: true, enabledForSite: true}});
+    await openDraft(page, fixture, 'canonicalEditor');
+    page.on('dialog', dialog => dialog.accept());
+    await page.getByRole('button', {name: 'Apply draft', exact: true}).click();
+    await page.getByText('Revoke submission', {exact: true}).click();
+    await expect(page.getByText('Save draft and submit for review', {exact: true})).toBeVisible();
+    const result = inspect(fixture);
+    expect(result.submission.status).toBe('revoked');
+    expect(result.draftExists).toBe(true);
+});
+
+test('Craft can renew the session more than once on a submitted draft', async ({page}) => {
+    const fixture = draft(true);
+    await openDraft(page, fixture, 'editor');
+    for (let i = 0; i < 2; i++) {
+        await page.evaluate(() => (Craft.authManager ?? Craft.cp.authManager).showLogoutWarningModal());
+        await page.locator('#logoutwarningmodal button[type=submit]').click();
+        await expect(page.locator('#logoutwarningmodal')).toBeHidden();
+        await expect(page.locator('.logoutwarningmodalshade')).toBeHidden();
+    }
+});
+
 test('front-end HTML form submits with real login and CSRF validation', async ({page}) => {
     await login(page, 'editor');
     await page.goto('/');

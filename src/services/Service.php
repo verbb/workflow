@@ -18,12 +18,15 @@ use craft\elements\User;
 use craft\errors\InvalidElementException;
 use craft\events\AuthorizationCheckEvent;
 use craft\events\CreateFieldLayoutFormEvent;
+use craft\events\DefineElementEditorHtmlEvent;
 use craft\events\DefineHtmlEvent;
 use craft\events\DraftEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
 use craft\helpers\ArrayHelper;
 use craft\helpers\ElementHelper;
+use craft\helpers\Html;
+use craft\helpers\Json;
 use craft\models\Site;
 
 use yii\base\Event;
@@ -65,6 +68,12 @@ class Service extends Component
             return;
         }
 
+        // Craft merges live edits into a draft one site at a time, and ignores a refused save. Locking only the submitted
+        // site would leave its content outdated on a draft that Craft considers merged.
+        if ($event->sender->mergingCanonicalChanges) {
+            return;
+        }
+
         // Don't trigger for Matrix/etc which are entries
         if ($event->sender->fieldId) {
             return;
@@ -87,7 +96,8 @@ class Service extends Component
 
         // Save the notes for later, due to a number of different events triggering
         Craft::$app->getUrlManager()->setRouteParams([
-            'workflowNotes' => StringHelper::unSanitizeNotes($workflowNotes),
+            // The notes field encodes this itself.
+            'workflowNotes' => (string)$request->getBodyParam('workflowNotes'),
         ]);
 
         $submissionId = (int)$request->getBodyParam('submissionId');
@@ -170,7 +180,7 @@ class Service extends Component
 
         if (!$actionAllowed && !$isSystemSave && $event->sender->getIsDraft() && $this->_isEntryLocked($event->sender)) {
             $this->_denyEntrySave($event, Craft::t('workflow', 'Unable to edit entry once it has been submitted for review.'));
-        } elseif (!$isSystemSave && ($site = $this->_getSharedContentLockSite($event->sender))) {
+        } elseif (!$isSystemSave && !Workflow::$plugin->getSubmissions()->isApprovingDraft($event->sender) && ($site = $this->_getSharedContentLockSite($event->sender))) {
             $this->_denyEntrySave($event, Craft::t('workflow', 'Unable to edit content shared with {site} once it has been submitted for review there.', [
                 'site' => Craft::t('site', $site->getName()),
             ]));
@@ -369,26 +379,20 @@ class Service extends Component
         $this->_actionEntry = $event->draft;
         $this->_postedDraftExists = true;
 
-        $submission = Submission::find()
-            ->ownerId($event->draft->getCanonicalId())
-            ->ownerSiteId($event->draft->siteId)
-            ->ownerDraftId($event->draft->draftId)
-            ->siteId($event->draft->siteId)
-            ->status(null)
-            ->limit(1)
-            ->isComplete(false)
-            ->isPending(true)
-            ->one();
+        $request = Craft::$app->getRequest();
+        $submission = $this->_getDraftSubmission($event->draft);
 
-        if (!$submission) {
-            // The draft is published on every site, so it can't skip the approval it's waiting for on another one. Once a section is
-            // turned off, its drafts are Craft's to apply.
-            if (Workflow::$plugin->getSubmissionPermissions()->isSectionEnabled($event->draft)) {
-                $this->_requireNoPendingSubmission($event->draft);
-            }
+        // The page can post a submission that was rejected, while another one is pending on a site that the live entry isn't on yet.
+        $postedSubmissionId = (int)$request->getBodyParam('submissionId');
+        $isOtherSubmission = $submission && $postedSubmissionId && $postedSubmissionId !== $submission->id;
 
-            $request = Craft::$app->getRequest();
+        // The draft is published on every site, so it can't skip the approval it's waiting for on another one. Once a section is
+        // turned off, its drafts are Craft's to apply.
+        if (!$submission && Workflow::$plugin->getSubmissionPermissions()->isSectionEnabled($event->draft)) {
+            $this->_requireNoPendingSubmission($event->draft);
+        }
 
+        if (!$submission || $isOtherSubmission) {
             $postedReviewId = $request->getBodyParam('workflowReviewId');
             $isStale = false;
 
@@ -398,13 +402,17 @@ class Service extends Component
                 $postedSubmission = $submissionsService->getSubmissionById((int)$request->getBodyParam('submissionId'), $event->draft->siteId);
                 $latestReviewId = $postedSubmission ? $submissionsService->getLatestReviewId($postedSubmission) : null;
 
-                $isStale = !$postedSubmission || $postedSubmission->isComplete || $latestReviewId !== (int)$postedReviewId;
+                // A site's own code can apply other drafts in the same request, and the posted submission isn't for those.
+                $isOtherEntry = $postedSubmission && $postedSubmission->ownerId !== $event->draft->getCanonicalId();
+                $isStale = !$isOtherEntry && (!$postedSubmission || $postedSubmission->isComplete || $latestReviewId !== (int)$postedReviewId);
             }
 
             if ($request->getBodyParam('workflow-action') !== null || $isStale) {
                 throw new ConflictHttpException('This Workflow submission changed before the draft could be applied.');
             }
+        }
 
+        if (!$submission) {
             return;
         }
 
@@ -416,7 +424,7 @@ class Service extends Component
 
         if (!$isApproval && !$permissions->isSectionEnabled($event->draft)) {
             $user = Craft::$app->getUser()->getIdentity();
-            $needsNotes = Workflow::$plugin->getSettings()->getPublisherNotesRequired($event->draft->getSite()) && !trim((string)Craft::$app->getRequest()->getBodyParam('workflowNotes'));
+            $needsNotes = Workflow::$plugin->getSettings()->getPublisherNotesRequired($submission->getOwnerSite()) && !trim((string)Craft::$app->getRequest()->getBodyParam('workflowNotes'));
 
             if (!$user || $needsNotes || !$permissions->canChangeStatus($user, $submission, Review::STATUS_APPROVED)) {
                 return;
@@ -424,7 +432,7 @@ class Service extends Component
         }
 
         $submissionsService = Workflow::$plugin->getSubmissions();
-        $expectedReviewId = $this->_getExpectedReviewId($submission);
+        $expectedReviewId = $isOtherSubmission ? $submissionsService->getLatestReviewId($submission) : $this->_getExpectedReviewId($submission);
         $lockName = $submissionsService->getTransitionLockName($submission, $event->draft);
         $mutex = Craft::$app->getMutex();
 
@@ -434,16 +442,7 @@ class Service extends Component
 
         try {
             // Re-read after serialization so a concurrent transition cannot apply the same stage twice.
-            $submission = Submission::find()
-                ->ownerId($event->draft->getCanonicalId())
-                ->ownerSiteId($event->draft->siteId)
-                ->ownerDraftId($event->draft->draftId)
-                ->siteId($event->draft->siteId)
-                ->status(null)
-                ->limit(1)
-                ->isComplete(false)
-                ->isPending(true)
-                ->one();
+            $submission = $this->_getDraftSubmission($event->draft);
 
             if (!$submission || $submissionsService->getLatestReviewId($submission) !== $expectedReviewId) {
                 throw new ConflictHttpException('This Workflow submission changed before the draft could be applied.');
@@ -459,12 +458,32 @@ class Service extends Component
             // Craft applies some drafts using a less strict scenario, so submitted drafts must fail closed here.
             $event->draft->setScenario(Element::SCENARIO_LIVE);
 
+            // Craft only sets this when it saves an enabled entry from its own page, so applying the draft from anywhere else
+            // would leave the entry pending. This is the copy that Craft applies, which can be on another site.
+            if ($event->draft->enabled) {
+                $submissionsService->setDefaultPostDate($event->draft);
+            }
+
             // Craft merges newer changes from the live entry next, so an outdated draft is checked once that's done.
-            if (!ElementHelper::isOutdated($event->draft) && !$event->draft->validate()) {
+            $isOutdated = ElementHelper::isOutdated($event->draft);
+
+            if (!$isOutdated && !$event->draft->validate()) {
                 throw new InvalidElementException($event->draft);
             }
 
-            $review = $submissionsService->createReview($submission, $event->draft);
+            $submittedDraft = $event->draft;
+
+            // The content to review and record is the submitted site's, which isn't always the one Craft applies.
+            if ($submission->ownerSiteId !== $event->draft->siteId) {
+                $submittedDraft = $submission->getReviewableEntry();
+                $submittedDraft->setScenario(Element::SCENARIO_LIVE);
+
+                if (!$isOutdated && !$submittedDraft->validate()) {
+                    throw new InvalidElementException($submittedDraft);
+                }
+            }
+
+            $review = $submissionsService->createReview($submission, $submittedDraft);
             $review->role = Review::ROLE_PUBLISHER;
             $review->status = Review::STATUS_APPROVED;
 
@@ -508,8 +527,22 @@ class Service extends Component
 
         // This is inside Craft's transaction, so the merge isn't kept when the draft is refused.
         try {
-            if (!$event->element->validate()) {
-                throw new InvalidElementException($event->element);
+            $drafts = [$event->element];
+
+            // The submitted site's content has been merged too, when it isn't the one Craft applies.
+            if ($context['submission']->ownerSiteId !== $event->element->siteId) {
+                // The reviews hold the draft as it was before the merge.
+                $context['submission']->clearReviews();
+                $context['submission']->clearDraft();
+                $drafts[] = $context['submission']->getReviewableEntry();
+            }
+
+            foreach ($drafts as $draft) {
+                $draft->setScenario(Element::SCENARIO_LIVE);
+
+                if (!$draft->validate()) {
+                    throw new InvalidElementException($draft);
+                }
             }
         } catch (Throwable $e) {
             // Craft has to merge it again if the same draft is applied later in the request.
@@ -582,8 +615,11 @@ class Service extends Component
                 return;
             }
 
+            $submission = $context['submission'];
+
             Workflow::$plugin->getSubmissions()->finalizeAppliedSubmission(
-                $event->canonical,
+                // The entry is now on the submitted site, even if Craft applied the draft on another one.
+                $submission->ownerSiteId !== $event->canonical->siteId ? ($submission->getOwner() ?? $event->canonical) : $event->canonical,
                 $context['submission'],
                 $context['review'],
             );
@@ -625,9 +661,32 @@ class Service extends Component
 
     public function onCreateFieldLayoutForm(CreateFieldLayoutFormEvent $event)
     {
+        if ($event->element instanceof Entry && !$event->element->fieldId) {
+            $this->_showPreviewRefusal($event->element);
+        }
+
         // Craft builds a form for each inline Matrix block, and those are never submitted on their own
         if ($event->element instanceof Entry && !$event->element->fieldId && $this->_isEntryLocked($event->element)) {
             $event->static = true;
+        }
+    }
+
+    public function onDefineEditorContent(DefineElementEditorHtmlEvent $event): void
+    {
+        $entry = $event->element;
+
+        if (!($entry instanceof Entry) || $entry->fieldId || !$entry->getIsDraft()) {
+            return;
+        }
+
+        $submission = ArrayHelper::firstWhere($this->_getPendingSubmissions($entry), 'ownerSiteId', $entry->siteId);
+
+        // Craft's Preview has the entry's fields but not its sidebar, so without these its button can't tell that someone else has
+        // made a decision since. Where there's a panel too, its own inputs come later in the form and are the ones used. A submission
+        // from another site is left out, because this site's panel can still offer to submit the draft.
+        if ($submission) {
+            $event->html .= Html::hiddenInput('submissionId', (string)$submission->id);
+            $event->html .= Html::hiddenInput('workflowReviewId', (string)Workflow::$plugin->getSubmissions()->getLatestReviewId($submission));
         }
     }
 
@@ -793,6 +852,36 @@ class Service extends Component
         }
 
         return $entry === $this->_actionEntry || ($entry->getCanonicalId() !== null && $entry->getCanonicalId() === $this->_actionEntry->getCanonicalId());
+    }
+
+    private function _getDraftSubmission(Entry $draft): ?Submission
+    {
+        $submissions = Submission::find()
+            ->ownerId($draft->getCanonicalId())
+            ->ownerDraftId($draft->draftId)
+            ->siteId(Craft::$app->getSites()->getAllSiteIds(true))
+            ->status(null)
+            ->isComplete(false)
+            ->isPending(true)
+            ->collect()
+            ->filter(fn(Submission $submission) => $submission->siteId === $submission->ownerSiteId);
+
+        $isAwaitingLiveSite = false;
+
+        // Craft can't apply a draft on a site that the live entry isn't on yet, so it switches to one that it is on.
+        // Its submission is still for the site it was submitted from.
+        if ($submissions->contains(fn(Submission $submission) => $submission->siteId !== $draft->siteId)) {
+            $liveSiteIds = Entry::find()->id($draft->getCanonicalId())->drafts(null)->siteId(Craft::$app->getSites()->getAllSiteIds(true))->status(null)->collect()->map(fn(Entry $entry) => $entry->siteId)->all();
+            $isAwaitingLiveSite = $submissions->contains(fn(Submission $submission) => $submission->siteId !== $draft->siteId && in_array($submission->siteId, $liveSiteIds, true));
+            $submissions = $submissions->filter(fn(Submission $submission) => $submission->siteId === $draft->siteId || !in_array($submission->siteId, $liveSiteIds, true));
+        }
+
+        $submissionId = Workflow::$plugin->getSubmissions()->submission?->id ?? (int)Craft::$app->getRequest()->getBodyParam('submissionId');
+
+        return $submissions->firstWhere('id', $submissionId)
+            ?? $submissions->firstWhere('siteId', $draft->siteId)
+            // Nobody has chosen this one, so it can't stand in for an approval that's still needed on a site the live entry is on.
+            ?? ($isAwaitingLiveSite ? null : $submissions->first());
     }
 
     private function _isApplyingSubmissionEntry(Entry $entry): bool
@@ -1013,6 +1102,65 @@ class Service extends Component
         // Deleting a draft leaves its submission without one, and so does publishing a rejected one. While it's unfinished, nobody can
         // act on it from the live entry.
         return array_values(array_filter($submissions, fn(Submission $submission) => $submission->isComplete || $submission->getReviewableEntry() !== null));
+    }
+
+    private function _showPreviewRefusal(Entry $entry): void
+    {
+        $request = Craft::$app->getRequest();
+
+        // Craft's Preview only shows errors that belong to a field, so it doesn't say why Workflow refused its button. It asks
+        // for the fields again with `prevalidate` straight after a refusal, and nothing else does.
+        if ($request->getActionSegments() !== ['elements', 'update-field-layout'] || !$request->getBodyParam('prevalidate')) {
+            return;
+        }
+
+        $postedReviewId = $request->getBodyParam('workflowReviewId');
+
+        if ($postedReviewId) {
+            $submissionsService = Workflow::$plugin->getSubmissions();
+            $postedSubmission = $submissionsService->getSubmissionById((int)$request->getBodyParam('submissionId'), $entry->siteId);
+
+            if (!$postedSubmission || $submissionsService->getLatestReviewId($postedSubmission) !== (int)$postedReviewId) {
+                $message = Craft::t('workflow', 'This submission changed before the action could be completed. Please reload and try again.');
+                Craft::$app->getView()->registerJs('Craft.cp.displayError(' . Json::encode($message) . ');');
+
+                return;
+            }
+        }
+
+        // Craft uses the live entry when it can't find the draft, such as after someone else has applied it
+        if (!$entry->getIsDraft()) {
+            return;
+        }
+
+        $permissions = Workflow::$plugin->getSubmissionPermissions();
+        $currentUser = Craft::$app->getUser()->getIdentity();
+        $submission = $permissions->isSectionEnabled($entry) ? $this->_getDraftSubmission($entry) : null;
+
+        if (!$currentUser) {
+            return;
+        }
+
+        $message = null;
+
+        if ($this->_isEntryLocked($entry, $currentUser)) {
+            $message = Craft::t('workflow', 'Unable to edit entry once it has been submitted for review.');
+        } elseif ($site = $this->_getSharedContentLockSite($entry, null, $currentUser)) {
+            $message = Craft::t('workflow', 'Unable to edit content shared with {site} once it has been submitted for review there.', [
+                'site' => Craft::t('site', $site->getName()),
+            ]);
+        } elseif ($submission && $entry->getIsUnpublishedDraft() && $permissions->canSaveCanonical($currentUser, $entry)) {
+            // Preview only applies a new entry's draft, and only for someone who can create the entry. For anyone else its button saves the draft.
+            if (!$permissions->canChangeStatus($currentUser, $submission, Review::STATUS_APPROVED)) {
+                $message = Craft::t('workflow', 'You are not allowed to perform this Workflow action.');
+            } elseif (Workflow::$plugin->getSettings()->getPublisherNotesRequired($submission->getOwnerSite()) && !trim((string)$request->getBodyParam('workflowNotes'))) {
+                $message = Craft::t('workflow', 'Notes are required to approve. Close Preview to add them.');
+            }
+        }
+
+        if ($message) {
+            Craft::$app->getView()->registerJs('Craft.cp.displayError(' . Json::encode($message) . ');');
+        }
     }
 
     private function _denyEntrySave(ModelEvent $event, string $message): void

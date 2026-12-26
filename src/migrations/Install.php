@@ -64,6 +64,7 @@ class Install extends Migration
         $this->createIndex(null, '{{%workflow_submissions}}', 'ownerId', false);
         $this->createIndex(null, '{{%workflow_submissions}}', 'ownerSiteId', false);
 
+        $this->createIndex(null, '{{%workflow_reviews}}', 'submissionId', false);
         $this->createIndex(null, '{{%workflow_reviews}}', 'elementId', false);
         $this->createIndex(null, '{{%workflow_reviews}}', 'elementSiteId', false);
         $this->createIndex(null, '{{%workflow_reviews}}', 'draftId', false);

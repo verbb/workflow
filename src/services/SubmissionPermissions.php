@@ -80,7 +80,7 @@ class SubmissionPermissions extends Component
                 return false;
             }
 
-            if ($this->_appliesDraft($actionId) && !$this->_canSaveCanonical($user, $entry)) {
+            if ($this->_appliesDraft($actionId) && !$this->canSaveCanonical($user, $entry)) {
                 return false;
             }
         }
@@ -99,7 +99,7 @@ class SubmissionPermissions extends Component
         if ($status === Review::STATUS_APPROVED) {
             return $this->_isPublisher($user, $entry->site)
                 && Workflow::$plugin->getSubmissions()->canUserApproveOwnSubmission($user, $submission)
-                && $this->_canSaveCanonical($user, $entry);
+                && $this->canSaveCanonical($user, $entry);
         }
 
         if ($status === Review::STATUS_REJECTED) {
@@ -123,6 +123,26 @@ class SubmissionPermissions extends Component
         return $user->admin
             || $this->_isPublisher($user, $entry->site)
             || $this->isNextReviewer($user, $submission, $entry->site);
+    }
+
+    public function canSaveCanonical(User $user, Entry $entry): bool
+    {
+        $elements = Craft::$app->getElements();
+
+        if (method_exists($elements, 'canSaveCanonical')) {
+            return $elements->canSaveCanonical($entry, $user);
+        }
+
+        // Craft added canSaveCanonical() during Craft 5. This mirrors its behavior for earlier Craft 5 releases.
+        if ($entry->getIsUnpublishedDraft()) {
+            $canonical = clone $entry;
+            $canonical->draftId = null;
+            $canonical->isProvisionalDraft = false;
+        } else {
+            $canonical = $entry->getCanonical(true);
+        }
+
+        return $canonical instanceof Entry && $elements->canSave($canonical, $user);
     }
 
     public function canManageSubmission(User $user, Submission $submission): bool
@@ -291,26 +311,6 @@ class SubmissionPermissions extends Component
     private function _canSaveEntry(User $user, Entry $entry): bool
     {
         return Craft::$app->getElements()->canSave($entry, $user);
-    }
-
-    private function _canSaveCanonical(User $user, Entry $entry): bool
-    {
-        $elements = Craft::$app->getElements();
-
-        if (method_exists($elements, 'canSaveCanonical')) {
-            return $elements->canSaveCanonical($entry, $user);
-        }
-
-        // Craft added canSaveCanonical() during Craft 5. This mirrors its behavior for earlier Craft 5 releases.
-        if ($entry->getIsUnpublishedDraft()) {
-            $canonical = clone $entry;
-            $canonical->draftId = null;
-            $canonical->isProvisionalDraft = false;
-        } else {
-            $canonical = $entry->getCanonical(true);
-        }
-
-        return $canonical instanceof Entry && $elements->canSave($canonical, $user);
     }
 
     private function _isPublisher(User $user, Site $site): bool

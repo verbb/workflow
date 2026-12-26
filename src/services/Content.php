@@ -5,12 +5,18 @@ use verbb\workflow\elements\Submission;
 
 use Craft;
 use craft\base\FieldInterface;
+use craft\db\Query;
+use craft\db\Table;
+use craft\elements\ContentBlock as ContentBlockElement;
 use craft\elements\Entry;
+use craft\fields\Addresses;
 use craft\fields\ContentBlock;
 use craft\fields\Date;
+use craft\fields\Lightswitch;
 use craft\fields\Matrix;
 use craft\helpers\ArrayHelper;
 use craft\helpers\DateTimeHelper;
+use craft\models\FieldLayout;
 
 use yii\base\Component;
 
@@ -45,11 +51,7 @@ class Content extends Component
             $nextReview = $reviews[$key + 1] ?? [];
 
             if ($nextReview) {
-                $oldData = $nextReview->data ?? [];
-                $newData = $review->data ?? [];
-                unset($oldData['draftId'], $newData['draftId'], $oldData['reviewerGroupUid'], $newData['reviewerGroupUid']);
-                $oldData = $this->_getComparableData($oldData);
-                $newData = $this->_getComparableData($newData);
+                [$oldData, $newData] = $this->_getComparableData($nextReview->data ?? [], $review->data ?? []);
                 $diff = $differ->doDiff($oldData, $newData);
                 $counts = $this->_convertDiffToCount($diff);
 
@@ -68,10 +70,8 @@ class Content extends Component
 
     public function getDiff(array $oldArray, array $newArray): array
     {
-        unset($oldArray['draftId'], $newArray['draftId'], $oldArray['reviewerGroupUid'], $newArray['reviewerGroupUid']);
+        [$oldArray, $newArray] = $this->_getComparableData($oldArray, $newArray);
         $differ = new MapDiffer(true);
-        $oldArray = $this->_getComparableData($oldArray);
-        $newArray = $this->_getComparableData($newArray);
         $diff = $differ->doDiff($oldArray, $newArray);
         $reordered = $this->_getReorderedFields($oldArray, $newArray, $diff);
 
@@ -101,17 +101,23 @@ class Content extends Component
 
     public function getRevisionData(Entry $revision): array
     {
+        // When a draft is being applied, Craft hasn't saved the live entry's other sites or its position yet
+        $source = $revision->getIsCanonical() && $revision->duplicateOf?->getIsDraft() ? $revision->duplicateOf : $revision;
+
         $revisionData = [
             // Preserve the target when Craft clears the draft foreign key after deletion.
             'draftId' => $revision->draftId,
             'sectionId' => $revision->sectionId,
             'typeId' => $revision->typeId,
             'authorId' => $revision->authorId,
+            'otherAuthorIds' => array_slice($revision->getAuthorIds(), 1),
+            'parentId' => $source->getParentId(),
             'title' => $revision->title,
             'slug' => $revision->slug,
             'postDate' => $revision->postDate ? $revision->postDate->getTimestamp() : null,
             'expiryDate' => $revision->expiryDate ? $revision->expiryDate->getTimestamp() : null,
             'enabled' => $revision->enabled,
+            'siteStatuses' => $this->_getSiteStatuses($revision, $source),
             'fields' => [],
         ];
 
@@ -121,7 +127,8 @@ class Content extends Component
         if ($fieldLayout = $revision->getFieldLayout()) {
             foreach ($fieldLayout->getCustomFields() as $field) {
                 if (isset($content[$field->handle]) && $content[$field->handle] !== null) {
-                    $revisionData['fields'][$field->handle . ':' . $field->id] = $content[$field->handle];
+                    // Craft includes disabled entries only when the field was part of the request, so leave them out every time
+                    $revisionData['fields'][$field->handle . ':' . $field->id] = $this->_withoutDisabledEntries($field, $content[$field->handle]);
                 }
             }
         }
@@ -161,6 +168,34 @@ class Content extends Component
 
     // Private Methods
     // =========================================================================
+
+    private function _withoutDisabledEntries(FieldInterface $field, mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+
+        if ($field instanceof ContentBlock) {
+            foreach ($field->getFieldLayout()->getCustomFields() as $nestedField) {
+                if (isset($value['fields'][$nestedField->handle])) {
+                    $value['fields'][$nestedField->handle] = $this->_withoutDisabledEntries($nestedField, $value['fields'][$nestedField->handle]);
+                }
+            }
+        } elseif ($field instanceof Matrix) {
+            $entryTypes = ArrayHelper::index($field->getEntryTypes(), 'handle');
+            $value = array_filter($value, fn($entry) => $entry['enabled'] ?? true);
+
+            foreach ($value as $key => $entry) {
+                foreach (($entryTypes[$entry['type']] ?? null)?->getFieldLayout()->getCustomFields() ?? [] as $nestedField) {
+                    if (isset($entry['fields'][$nestedField->handle])) {
+                        $value[$key]['fields'][$nestedField->handle] = $this->_withoutDisabledEntries($nestedField, $entry['fields'][$nestedField->handle]);
+                    }
+                }
+            }
+        }
+
+        return $value;
+    }
 
     private function _getReorderedFields(array $oldData, array $newData, array $diff): array
     {
@@ -202,15 +237,72 @@ class Content extends Component
         return false;
     }
 
-    private function _getComparableData(array $data): array
+    private function _getSiteStatuses(Entry $entry, Entry $source): array
     {
-        foreach ($data['fields'] ?? [] as $fieldKey => $value) {
-            // Fields are stored by their handle and ID
-            $field = Craft::$app->getFields()->getFieldById((int)(explode(':', $fieldKey)[1] ?? 0));
-            $data['fields'][$fieldKey] = $this->_getComparableValue($value, $field);
+        $storedStatuses = (new Query())
+            ->select(['siteId', 'enabled'])
+            ->from(Table::ELEMENTS_SITES)
+            ->where(['elementId' => $source->id])
+            ->pairs();
+
+        $statuses = [];
+
+        foreach (Craft::$app->getSites()->getAllSites(true) as $site) {
+            $status = $entry->getEnabledForSite($site->id) ?? $storedStatuses[$site->id] ?? null;
+
+            if ($status !== null) {
+                $statuses[$site->uid] = (bool)$status;
+            }
         }
 
-        return $data;
+        return $statuses;
+    }
+
+    private function _getComparableData(array $oldData, array $newData): array
+    {
+        unset($oldData['draftId'], $newData['draftId'], $oldData['reviewerGroupUid'], $newData['reviewerGroupUid']);
+
+        // Older reviews didn't store these, which doesn't mean they've changed
+        foreach (['otherAuthorIds', 'parentId', 'siteStatuses'] as $attribute) {
+            if ($oldData && $newData && array_key_exists($attribute, $oldData) !== array_key_exists($attribute, $newData)) {
+                unset($oldData[$attribute], $newData[$attribute]);
+            }
+        }
+
+        // A review has nothing for a Content Block that Craft hadn't saved yet, so compare it as a blank one
+        if (isset($oldData['fields'], $newData['fields'])) {
+            foreach (array_keys($oldData['fields'] + $newData['fields']) as $fieldKey) {
+                $field = Craft::$app->getFields()->getFieldById((int)(explode(':', $fieldKey)[1] ?? 0));
+
+                // The same goes for a switch that was added between the two, which is never blank
+                if ($field instanceof ContentBlock || $field instanceof Lightswitch) {
+                    $blankValue = $field instanceof Lightswitch ? $field->default : null;
+                    $oldData['fields'][$fieldKey] ??= $blankValue;
+                    $newData['fields'][$fieldKey] ??= $blankValue;
+                }
+            }
+        }
+
+        // The differ ignores the order of a list, but the order of an entry's authors is saved with it
+        return array_map(function(array $data): array {
+            $otherAuthorIds = implode(', ', $data['otherAuthorIds'] ?? []);
+            unset($data['otherAuthorIds']);
+
+            // Shown by handle, without any sites that have been deleted since
+            if (isset($data['siteStatuses'])) {
+                $handles = ArrayHelper::map(Craft::$app->getSites()->getAllSites(true), 'uid', 'handle');
+                $statuses = array_intersect_key($data['siteStatuses'], $handles);
+                $data['siteStatuses'] = array_combine(array_map(fn(string $uid): string => $handles[$uid], array_keys($statuses)), $statuses);
+            }
+
+            foreach ($data['fields'] ?? [] as $fieldKey => $value) {
+                // Fields are stored by their handle and ID
+                $field = Craft::$app->getFields()->getFieldById((int)(explode(':', $fieldKey)[1] ?? 0));
+                $data['fields'][$fieldKey] = $this->_getComparableValue($value, $field);
+            }
+
+            return $data + ($otherAuthorIds ? ['otherAuthorIds' => $otherAuthorIds] : []);
+        }, [$oldData, $newData]);
     }
 
     private function _getComparableValue(mixed $value, ?FieldInterface $field = null): mixed
@@ -224,17 +316,31 @@ class Content extends Component
             foreach ($value as $entryId => $entry) {
                 $entryType = ArrayHelper::firstWhere($field->getEntryTypes(), 'handle', $entry['type'] ?? null);
 
-                foreach ($entry['fields'] ?? [] as $handle => $nestedValue) {
-                    $value[$entryId]['fields'][$handle] = $this->_getComparableValue($nestedValue, $entryType?->getFieldLayout()->getFieldByHandle($handle));
+                // The field may have had another type when the review was stored
+                if (is_array($entry['fields'] ?? null)) {
+                    $value[$entryId]['fields'] = $this->_getComparableFields($entry['fields'], $entryType?->getFieldLayout());
                 }
             }
 
             return $value;
         }
 
-        if ($field instanceof ContentBlock && isset($value['fields'])) {
-            foreach ($value['fields'] as $handle => $nestedValue) {
-                $value['fields'][$handle] = $this->_getComparableValue($nestedValue, $field->getFieldLayout()->getFieldByHandle($handle));
+        if ($field instanceof Addresses && is_array($value)) {
+            foreach ($value as $addressId => $address) {
+                if (is_array($address['fields'] ?? null)) {
+                    $value[$addressId]['fields'] = $this->_getComparableFields($address['fields'], Craft::$app->getAddresses()->getFieldLayout());
+                }
+            }
+
+            return $value;
+        }
+
+        if ($field instanceof ContentBlock) {
+            // Craft saves a Content Block the first time it's shown or filled in, so having none is the same as a blank one
+            $value ??= $this->_getBlankContentBlock($field);
+
+            if (is_array($value['fields'] ?? null)) {
+                $value['fields'] = $this->_getComparableFields($value['fields'], $field->getFieldLayout());
             }
 
             return $value;
@@ -250,6 +356,38 @@ class Content extends Component
         }
 
         return $value;
+    }
+
+    private function _getComparableFields(array $values, ?FieldLayout $fieldLayout): array
+    {
+        // An admin can add, move or remove fields between two reviews, which doesn't change anyone's content
+        foreach ($fieldLayout?->getCustomFields() ?? [] as $field) {
+            $values[$field->handle] ??= null;
+        }
+
+        foreach ($values as $handle => $value) {
+            $field = $fieldLayout?->getFieldByHandle($handle);
+
+            // A switch is never blank, so having its default is the same as not having one. It may have been removed since
+            $switch = $field ?? (is_bool($value) ? Craft::$app->getFields()->getFieldByHandle($handle) : null);
+            $isDefault = $switch instanceof Lightswitch && $value === $switch->default;
+
+            $values[$handle] = $isDefault ? null : $this->_getComparableValue($value, $field);
+        }
+
+        $values = array_filter($values, fn(mixed $value): bool => $value !== null && $value !== []);
+        ksort($values);
+
+        return $values;
+    }
+
+    private function _getBlankContentBlock(ContentBlock $field): array
+    {
+        $contentBlock = new ContentBlockElement();
+        $contentBlock->fieldId = $field->id;
+        $contentBlock->siteId = Craft::$app->getSites()->getPrimarySite()->id;
+
+        return ['fields' => $contentBlock->getSerializedFieldValues()];
     }
 
     private function _convertDiffToArray(array $array)
