@@ -526,10 +526,11 @@ class Submissions extends Component
 
     public function setDefaultPostDate(Entry $entry): void
     {
-        if ($entry->postDate) {
-            return;
-        }
+        $entry->postDate ??= $this->getDefaultPostDate($entry);
+    }
 
+    public function getDefaultPostDate(Entry $entry): DateTime
+    {
         // This is the date Craft gives an entry that's already enabled when it's saved, including for one that has expired.
         $postDate = new DateTime();
         $postDate->setTimestamp($postDate->getTimestamp() - ($postDate->getTimestamp() % 60));
@@ -538,7 +539,7 @@ class Submissions extends Component
             $postDate = (clone $entry->expiryDate)->modify('-1 day');
         }
 
-        $entry->postDate = $postDate;
+        return $postDate;
     }
 
     /**

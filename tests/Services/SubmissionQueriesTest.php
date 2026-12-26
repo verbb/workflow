@@ -85,6 +85,23 @@ it('keeps the editor of an older submission that only has its revoked review', f
     expect(Submission::find()->id($id)->siteId($siteId)->status(null)->editorId($f['users']['editor'])->ids())->toBe([$id]);
 });
 
+it('shows every submission in the widget when its limit is blank', function() {
+    workflowSubmission('draft');
+    workflowSubmission('draft');
+    Craft::$app->getUser()->setIdentity(craft\elements\User::find()->admin()->one());
+    $count = function(mixed $limit) {
+        $config = ['type' => verbb\workflow\widgets\Submissions::class, 'settings' => ['siteId' => '*', 'limit' => $limit]];
+        $widget = Craft::$app->getDashboard()->createWidget($config);
+        expect($widget->validate())->toBeTrue();
+        return substr_count((string)$widget->getBodyHtml(), 'class="workflow-block"');
+    };
+    $total = (int)Submission::find()->siteId('*')->unique()->status('pending')->count();
+    expect($total)->toBeGreaterThan(1);
+    expect($count(''))->toBe($total);
+    expect($count('1'))->toBe(1);
+    expect($count('0'))->toBe(0);
+});
+
 it('keeps template query criteria consistent with element queries', function() {
     $fixture = workflowSubmission('draft');
     $variable = new verbb\workflow\variables\WorkflowVariable();

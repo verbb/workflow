@@ -82,6 +82,33 @@ it('allows the editor to edit when the section is no longer enabled', function()
     expect($forms['formStatic']['entry'])->toBeFalse();
 });
 
+it('allows the editor to edit once their site has no editor or publisher group', function(string $role) {
+    $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
+    $fixture = workflowSubmission('draft');
+    $change = ['fields' => ['summary' => 'Unlocked change']];
+    $onSecondSite = ['target' => ['siteId' => $sites[1]] + $fixture['target']] + $fixture;
+
+    // Another site's groups make no difference.
+    foreach ([$fixture, $onSecondSite] as $draft) {
+        expect(workflowEdit($draft, 'editor', $change, ['clearedGroup' => [$role, 1]])['entry']['summary'])->toBe('Revised summary');
+    }
+
+    foreach ([$fixture, $onSecondSite] as $i => $draft) {
+        $change['fields']['summary'] = "Unlocked change $i";
+        $result = workflowEdit($draft, 'editor', $change, ['clearedGroup' => [$role, 0]]);
+        workflowAssertSuccess($result);
+        expect($result['entry']['summary'])->toBe("Unlocked change $i");
+    }
+
+    $forms = workflowRequest(['target' => $fixture['target'], 'siteId' => $sites[0], 'user' => 'editor', 'context' => ['clearedGroup' => [$role, 0]], 'inspectForms' => true]);
+    expect($forms['formStatic']['entry'])->toBeFalse();
+
+    // It still needs its approval before it can be published.
+    $applied = workflowRequest(['route' => 'elements/apply-draft', 'target' => $fixture['target'], 'siteId' => $sites[0], 'user' => 'canonicalEditor', 'context' => ['clearedGroup' => [$role, 0]]]);
+    expect($applied['exception']['class'] ?? null)->toBe(yii\web\ForbiddenHttpException::class);
+    expect($applied['draftExists'])->toBeTrue();
+})->with(['editor', 'publisher']);
+
 it('lets Craft apply a draft when the section is no longer enabled', function(string $user, bool $requireNotes, bool $isComplete) {
     $fixture = workflowSubmission('draft', author: 'editorTwo');
     $result = workflowApprove($fixture, overrides: ['route' => 'elements/apply-draft', 'user' => $user, 'requireNotes' => $requireNotes, 'context' => ['enabledSections' => []], 'body' => ['workflow-action' => null, 'submissionId' => null, 'workflowReviewId' => null, 'workflowNotes' => '']]);

@@ -105,7 +105,43 @@ it('does not let another editor resubmit rejected content', function() {
     $result = workflowResubmit($rejected, 'editorTwo');
     expect($result['submission']['status'])->toBe('rejected');
     expect($result['submission']['reviewCount'])->toBe(2);
+    // Being allowed to save the draft doesn't make it theirs.
+    expect(workflowResubmit($rejected, 'canonicalEditor')['submission']['status'])->toBe('rejected');
 });
+
+it('lets another editor resubmit rejected content once the editor’s account is deleted', function(bool $isTrashed) {
+    $f = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true);
+    $rejected = workflowAction(workflowSubmission('draft', author: 'editorTwo'), 'reject-submission');
+    workflowAssertSuccess($rejected);
+    $setDeleted = fn(?string $date) => Craft::$app->getDb()->createCommand()->update(craft\db\Table::ELEMENTS, ['dateDeleted' => $date], ['id' => $f['users']['editorTwo']])->execute();
+
+    if ($isTrashed) {
+        $setDeleted(craft\helpers\Db::prepareDateForDb(new DateTime()));
+    } else {
+        // Garbage collection removes the account for good, and the database clears it from the review.
+        Craft::$app->getDb()->createCommand()->update('{{%workflow_reviews}}', ['userId' => null], ['submissionId' => $rejected['submission']['id'], 'userId' => $f['users']['editorTwo']])->execute();
+    }
+
+    try {
+        // They still have to be allowed to save someone else's draft.
+        foreach (['editor' => false, 'canonicalEditor' => true] as $user => $offered) {
+            $view = workflowRequest(['target' => $rejected['target'], 'siteId' => $rejected['target']['siteId'], 'user' => $user, 'inspectSidebar' => true]);
+            expect(str_contains($view['sidebar'], 'data-value="save-submission"'))->toBe($offered);
+        }
+
+        expect(workflowResubmit($rejected)['submission']['status'])->toBe('rejected');
+        $resubmitted = workflowResubmit($rejected, 'canonicalEditor');
+        workflowAssertSuccess($resubmitted);
+        expect($resubmitted['submission']['id'])->toBe($rejected['submission']['id']);
+        expect($resubmitted['submission']['status'])->toBe('pending');
+
+        // It's theirs from then on
+        $submission = verbb\workflow\elements\Submission::find()->id($rejected['submission']['id'])->siteId($rejected['target']['siteId'])->status(null)->one();
+        expect($submission->getEditorId())->toBe($f['users']['canonicalEditor']);
+    } finally {
+        $setDeleted(null);
+    }
+})->with(['in the trash' => [true], 'deleted for good' => [false]]);
 
 it('can approve without applying content through a registered action', function() {
     $fixture = workflowSubmission('draft', context: ['approveOnly' => true]);

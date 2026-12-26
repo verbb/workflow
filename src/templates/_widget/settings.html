@@ -18,13 +18,15 @@
 
         {{ forms.field({
             id: 'site-id',
-            label: 'Site' | t('app')
+            label: 'Site' | t('app'),
+            instructions: 'Includes submissions made on another site, if their entry is on this one too.' | t('workflow'),
         }, siteInput) }}
     {% endif %}
 {% endif %}
 
 {{ forms.textField({
     label: "Limit" | t('workflow'),
+    instructions: 'Leave blank to show them all.' | t('workflow'),
     name: 'limit',
     value: widget.limit,
     size: 2,

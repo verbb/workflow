@@ -51,9 +51,11 @@
             {% if not step.done %}
                 {{ role.about }}
 
-                {# Workflow can only offer groups that exist, and a fresh Craft install has none. #}
-                {% if not setup.hasUserGroups %}
+                {# Workflow can only offer groups that exist. A fresh Craft install has none, and Craft Solo can't have any. #}
+                {% if not setup.hasUserGroups and setup.canCreateUserGroups %}
                     {{ 'Create a user group for them first.'|t('workflow') }}
+                {% elseif not setup.hasUserGroups %}
+                    {{ 'This needs user groups, which come with Craft Pro.'|t('workflow') }}
                 {% endif %}
 
                 {# Workflow's settings live in project config, so they can't be saved here. #}

@@ -26,6 +26,8 @@ Workflow submissions can also be triggered for entries created through the front
 
 When triggered by a user that's an [Editor](docs:feature-tour/editors), this entry will be created in your section (as disabled), a new submission will be created, and automatically submitted for review by the [Publisher](docs:feature-tour/publishers). If notifications are set up, publishers will receive a notification to action this submission.
 
+Post new entries to `workflow/elements/save-entry`, as above, so that the submission is for a draft. Forms that post to Craft's own `entries/save-entry` action can still submit the entry itself, for people who can save entries in the section, but we don't recommend it. If a publisher changes one of those entries before approving it, they have to save it and then approve it.
+
 The entry is created on the current site, or on the primary site if the section isn't on the current one or the user can't edit it. To choose the site yourself, or if the section isn't on either site, add a `siteId` input with the site's ID.
 
 There are also a number of other values you can give your `workflow-action` input, to do various tasks, should you like to build out more front-end functionality. These act on an existing submission, so their forms post to one of Craft's own element actions rather than `workflow/elements/save-entry`, which always creates a new entry.

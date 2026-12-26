@@ -2,7 +2,7 @@
 Workflow uses Craft's user permissions to separate editing from publishing. An editor can prepare content for review while a publisher decides when it becomes public.
 
 ## User Groups
-To get started, you'll need to create two member groups - lets call them Editor and Publisher. Editor users will be able to create entries, save drafts, and submit these for review. They will not be able to publish entries live. Publishers on the other hand have essentially full access, and are the recipient of email notifications when entries need to be reviewed and approved.
+User groups need Craft Pro. To get started, you'll need to create two member groups - lets call them Editor and Publisher. Editor users will be able to create entries, save drafts, and submit these for review. They will not be able to publish entries live. Publishers on the other hand have essentially full access, and are the recipient of email notifications when entries need to be reviewed and approved.
 
 ### Editors
 Start by making a User Group called "Editor" with the following settings for the section you want Workflow enabled for:

@@ -77,14 +77,16 @@ it('fills in a new entry’s required fields on its other sites when it is appro
     expect((string)$value(['id' => $fixture['target']['canonicalId']]))->toBe('Written once');
 })->with(['page', 'index', 'mcp']);
 
-it('approves a new entry that is also waiting for another site’s publisher', function(bool $enabled) {
+it('approves a new entry that is also waiting for another site’s publisher', function(bool $enabled, string $method, string $postDate) {
     $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];
-    $context = ['separateSitePublisher' => true];
+    $context = ['separateSitePublisher' => true, 'createdPostDate' => $postDate === 'created'];
     $fixture = workflowSubmission('cp', context: $context);
     $target = ['siteId' => $sites[1]] + $fixture['target'];
     $other = workflowRequest(['context' => $context, 'route' => 'elements/save-draft', 'target' => $target, 'siteId' => $sites[1], 'user' => 'editor', 'body' => ['workflow-action' => 'save-submission']]);
     expect($other['submission']['status'])->toBe('pending');
-    Craft::$app->getDb()->createCommand()->update(craft\db\Table::ENTRIES, ['postDate' => null], ['id' => $fixture['target']['elementId']])->execute();
+    // Before 5.10, Craft stores the time that a new entry was created until it has a post date.
+    $dateCreated = (new craft\db\Query())->select(['dateCreated'])->from(craft\db\Table::ELEMENTS)->where(['id' => $fixture['target']['elementId']])->scalar();
+    Craft::$app->getDb()->createCommand()->update(craft\db\Table::ENTRIES, ['postDate' => $postDate === 'blank' ? null : $dateCreated], ['id' => $fixture['target']['elementId']])->execute();
     Craft::$app->getDb()->createCommand()->update(craft\db\Table::ELEMENTS, ['enabled' => $enabled], ['id' => $fixture['target']['elementId']])->execute();
 
     // Someone who can't approve it doesn't get to change it either.
@@ -92,11 +94,21 @@ it('approves a new entry that is also waiting for another site’s publisher', f
     expect($refused['submission']['status'])->toBe('pending');
     expect((bool)(new craft\db\Query())->select(['enabled'])->from(craft\db\Table::ELEMENTS)->where(['id' => $fixture['target']['elementId']])->scalar())->toBe($enabled);
 
-    $approved = workflowStatus($fixture);
+    $approve = fn(array $body = []) => $method === 'entry' ? workflowApprove($fixture, overrides: ['body' => ['enabled' => $enabled] + $body]) : workflowStatus($fixture);
+
+    if ($method === 'entry') {
+        // Choosing a date is still a change to what was submitted on the other site.
+        $dated = $approve(['postDate' => ['date' => '2030-01-01', 'time' => '09:00', 'timezone' => 'UTC']]);
+        expect(json_encode($dated['response']['errors'] ?? []))->toContain('Unable to edit content shared with French');
+        expect($dated['submission']['status'])->toBe('pending');
+    }
+
+    $approved = $approve();
     workflowAssertSuccess($approved);
     expect($approved['submission']['status'])->toBe('approved');
     expect($approved['canonical']['enabled'])->toBeTrue();
-})->with(['enabled' => [true], 'disabled' => [false]]);
+    expect($approved['canonical']['status'])->toBe('live');
+})->with(['enabled' => [true], 'disabled' => [false]])->with(['submission', 'entry'])->with(['blank', 'created']);
 
 it('does not approve a draft that clears a required field on another site', function() {
     $sites = json_decode(file_get_contents(CRAFT_BASE_PATH . '/../fixtures.json'), true)['sites'];

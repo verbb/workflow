@@ -21,6 +21,9 @@
 - Changed the `workflowNotes` template variable to hold notes as they were typed after a front-end entry fails to save. Remove the `raw` filter from templates that print it.
 - Changed the published author notification to no longer be sent when an entry is disabled or expired after its approval.
 - Changed approving multiple submissions for the same entry at once to approve one at a time, so that earlier changes aren’t lost.
+- Changed rejected submissions so that another editor who can save the draft can resubmit them, once the original editor’s account has been deleted.
+- Changed the Workflow Submissions widget to show every submission when its limit is blank. If a widget’s limit was cleared before this update, clear it again.
+- Changed the setup checklist to say that user groups come with Craft Pro, on editions without them.
 - Improved the performance of the Submissions index and the Workflow panel for entries with a long review history.
 - Improved the performance of editing entries with many Matrix blocks.
 
@@ -51,6 +54,7 @@
 - Fixed drafts not being able to be submitted again after their submission was deleted.
 - Fixed a pending submission no longer locking its entry, or showing on it, after it was disabled for its site.
 - Fixed submitted drafts staying locked after their section was disabled in Workflow’s settings.
+- Fixed submitted drafts staying locked after their site’s editor or publisher group was cleared in Workflow’s settings.
 - Fixed the Workflow panel saying an entry is locked when “Lock Draft Submissions” is off.
 - Fixed submitted drafts being skipped when Craft replaces relations or resaves entries from its queue.
 - Fixed users who are both editors and publishers, or editors and reviewers, not seeing their approval actions on an entry after an earlier reviewer had approved it.

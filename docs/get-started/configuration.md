@@ -72,7 +72,9 @@ Whether an entry should be locked for editing after it‘s been submitted for re
 
 On a multi-site install, a submission is for one site. The entry can still be edited on its other sites, apart from content they share with the submitted one, such as a field that isn't translated.
 
-Whatever this is set to, a draft that's awaiting approval on one site can't be published from another.
+Drafts aren't locked while their section isn't one of the `enabledSections`, or the site they were submitted on doesn't have both an editor and a publisher group.
+
+Whatever this is set to, a draft that's awaiting approval on one site can't be published from another, unless its section isn't one of the `enabledSections`.
 :::
 
 

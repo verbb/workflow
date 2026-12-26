@@ -919,7 +919,7 @@ class Service extends Component
 
         $submissions = $this->_getPendingSubmissions($entry);
 
-        if (!$submissions || !Workflow::$plugin->getSubmissionPermissions()->isSectionEnabled($entry)) {
+        if (!$submissions || !Workflow::$plugin->getSubmissionPermissions()->isSectionEnabled($entry) || !Workflow::$plugin->getSubmissionPermissions()->hasUserGroups($entry->getSite())) {
             return false;
         }
 
@@ -956,7 +956,7 @@ class Service extends Component
         $user ??= Craft::$app->getUser()->getIdentity();
 
         foreach ($submissions as $submission) {
-            if ($submission->ownerSiteId === $draft->siteId) {
+            if ($submission->ownerSiteId === $draft->siteId || !Workflow::$plugin->getSubmissionPermissions()->hasUserGroups($submission->getOwnerSite())) {
                 continue;
             }
 
@@ -974,6 +974,24 @@ class Service extends Component
         return null;
     }
 
+    /**
+     * Returns whether an entry's blank post date was filled in by Craft, which it does before anything can check the save.
+     */
+    private function _isDefaultPostDate(Entry $entry, Entry $stored): bool
+    {
+        // Before 5.10, Craft gives a new entry the time it was created instead, and treats that as blank until it's published
+        $isBlank = !$stored->postDate || ($stored->getIsUnpublishedDraft() && $stored->postDate == $stored->dateCreated);
+
+        if (!$isBlank || !$entry->postDate) {
+            return false;
+        }
+
+        // A new minute can start between Craft setting the date and this check
+        $difference = Workflow::$plugin->getSubmissions()->getDefaultPostDate($entry)->getTimestamp() - $entry->postDate->getTimestamp();
+
+        return in_array($difference, [0, 60], true);
+    }
+
     private function _changesSharedContent(Entry $entry, int $siteId): bool
     {
         $other = $this->_getStoredEntry($entry, $siteId);
@@ -985,7 +1003,7 @@ class Service extends Component
         }
 
         foreach (['typeId', 'authorIds', 'postDate', 'expiryDate', 'enabled'] as $attribute) {
-            if ($entry->$attribute != $stored->$attribute) {
+            if ($entry->$attribute != $stored->$attribute && !($attribute === 'postDate' && $this->_isDefaultPostDate($entry, $stored))) {
                 return true;
             }
         }

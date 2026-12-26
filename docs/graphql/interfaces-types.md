@@ -2,6 +2,10 @@
 
 Workflow adds one interface and one type to Craft’s GraphQL schema. Every result of the [`workflowSubmissions` query](docs:graphql/queries) implements `SubmissionInterface`, and its concrete type is `Submission`.
 
+:::warning
+Formie also has an interface called `SubmissionInterface`. If you use both plugins, give each its own GraphQL schema and token. Queries for submissions can fail when one schema covers both.
+:::
+
 ## Submission Interface
 
 ### The `SubmissionInterface` Interface

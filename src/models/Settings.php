@@ -37,6 +37,7 @@ class Settings extends Model
     // Deprecated
     public mixed $selectedPublishers = '*';
 
+    private array $_editorUserGroups = [];
     private array $_publisherUserGroups = [];
 
 
@@ -48,7 +49,8 @@ class Settings extends Model
         $groupUid = $this->editorUserGroup[$site->uid] ?? null;
 
         if ($groupUid) {
-            return Craft::$app->getUserGroups()->getGroupByUid($groupUid);
+            // This is checked for every entry nested in a draft
+            return $this->_editorUserGroups[$groupUid] ??= Craft::$app->getUserGroups()->getGroupByUid($groupUid);
         }
 
         return null;

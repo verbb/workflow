@@ -8,3 +8,5 @@ When the editor is ready to publish this entry, they can press the _Submit for r
 Once submitted, editors can no longer edit the entry while **Lock Draft Submissions** is on, as shown below:
 
 ![The Workflow review panel after an entry is submitted](../../screenshots/review-panel.png)
+
+If a submission is rejected, only the editor who made it can submit it again. If their account has since been deleted, any editor with permission to save other users’ drafts can.

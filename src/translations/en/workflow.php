@@ -4,6 +4,9 @@ return [
   //
   // Email Messages
   //
+  'Includes submissions made on another site, if their entry is on this one too.' => 'Includes submissions made on another site, if their entry is on this one too.',
+  'Leave blank to show them all.' => 'Leave blank to show them all.',
+  'This needs user groups, which come with Craft Pro.' => 'This needs user groups, which come with Craft Pro.',
   'workflow_publisher_notification_heading' => 'When an editor submits entry for approval:',
   'workflow_publisher_notification_subject' => '"{{ submission.ownerTitle }}" has been submitted for approval on {{ submission.ownerSite.name }}.',
   'workflow_publisher_notification_body' => "Hey {{ user.friendlyName }},\n\n" .

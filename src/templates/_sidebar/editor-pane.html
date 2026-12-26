@@ -78,7 +78,7 @@
 {% endblock %}
 
 {% block newPane %}
-    {% if canSubmitForReview and not isClosed and not submission.isPending and (currentUser.admin or submission.editorId == currentUser.id) %}
+    {% if canSubmitForReview and not isClosed and not submission.isPending and craft.workflow.getPlugin().getSubmissionPermissions().isSubmissionEditor(currentUser, submission) %}
         <div class="workflow-history-action">
             {{ newSubmissionHtml }}
 

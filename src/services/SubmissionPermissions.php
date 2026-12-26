@@ -51,7 +51,16 @@ class SubmissionPermissions extends Component
         return $this->isSubmissionForEntry($submission, $entry)
             && !$submission->isComplete
             && !$submission->isPending
-            && ($user->admin || $submission->editorId === $user->id);
+            && $this->isSubmissionEditor($user, $submission);
+    }
+
+    /**
+     * Returns whether a user can carry on with a submission that was sent back. That's the person who made it, or any editor
+     * once that person's account has been deleted.
+     */
+    public function isSubmissionEditor(User $user, Submission $submission): bool
+    {
+        return $user->admin || in_array($submission->editorId, [null, $user->id], true);
     }
 
     public function canPerformAction(User $user, Entry $entry, Submission $submission, string $actionId): bool
@@ -243,6 +252,16 @@ class SubmissionPermissions extends Component
         }
 
         return in_array($entry->sectionId, Db::idsByUids(Table::SECTIONS, $enabledSections), true);
+    }
+
+    /**
+     * Returns whether a site has both an editor and a publisher group. Workflow doesn't show on the site's entries without them.
+     */
+    public function hasUserGroups(Site $site): bool
+    {
+        $settings = Workflow::$plugin->getSettings();
+
+        return $settings->getEditorUserGroup($site) !== null && $settings->getPublisherUserGroup($site) !== null;
     }
 
     public function isSubmissionForEntry(Submission $submission, Entry $entry): bool
