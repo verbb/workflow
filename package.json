@@ -11,10 +11,10 @@
     },
     "devDependencies": {
         "esbuild": "^0.28.2",
-        "playwright": "1.61.1",
-        "vite": "^8.3.5"
+        "playwright": "^1.66.1",
+        "vite": "^8.3.8"
     },
     "dependencies": {
-        "@verbb/plugin-kit-web": "^2.3.0"
+        "@verbb/plugin-kit-web": "^2.6.1"
     }
 }
