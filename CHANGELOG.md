@@ -10,7 +10,7 @@
 
 ### Changed
 - Changed the notes field in the entry sidebar to grow as editors, reviewers and publishers type. ([#825](https://github.com/verbb/workflow/issues/825))
-- Updated Plugin Kit to 2.6.1 and the frontend build toolchain to Vite 8.3.8.
+- Updated Plugin Kit to 2.6.2 and the frontend build toolchain to Vite 8.4.6.
 - Changed drafts awaiting approval on one site to no longer be publishable from another site until they’re approved.
 - Changed **Lock Draft Submissions** to also lock nested entries, and content that other sites share with a submitted entry. Content that’s translated separately for each site can still be edited.
 - Changed approving a new entry from the Submissions index, its edit page or MCP to always publish it, as approving from the entry already does. An entry that was submitted disabled previously stayed disabled.

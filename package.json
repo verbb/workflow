@@ -12,9 +12,9 @@
     "devDependencies": {
         "esbuild": "^0.28.2",
         "playwright": "^1.66.1",
-        "vite": "^8.3.8"
+        "vite": "^8.4.6"
     },
     "dependencies": {
-        "@verbb/plugin-kit-web": "^2.6.1"
+        "@verbb/plugin-kit-web": "^2.6.2"
     }
 }
