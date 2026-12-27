@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.3.0 - 2026-12-28
 
 ### Added
 - Added an Entry Type condition for submissions, so the Submissions page and custom sources can be filtered by the type of the entry that was submitted. ([#824](https://github.com/verbb/workflow/issues/824))
