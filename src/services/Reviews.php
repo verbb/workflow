@@ -231,7 +231,7 @@ class Reviews extends Component
             ]);
     }
 
-    private function _getReviewRecordById(int $reviewId = null): ?ReviewRecord
+    private function _getReviewRecordById(?int $reviewId = null): ?ReviewRecord
     {
         if ($reviewId !== null) {
             $reviewRecord = ReviewRecord::findOne(['id' => $reviewId]);

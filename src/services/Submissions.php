@@ -202,7 +202,7 @@ class Submissions extends Component
      * @param Submission|null $submission
      * @return UserGroup[]
      */
-    public function getReviewerUserGroups($site, Submission $submission = null): array
+    public function getReviewerUserGroups($site, ?Submission $submission = null): array
     {
         $userGroups = Workflow::$plugin->getSettings()->getReviewerUserGroups($site);
 

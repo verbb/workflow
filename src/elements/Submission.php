@@ -64,7 +64,7 @@ class Submission extends Element
         return new SubmissionQuery(static::class);
     }
 
-    protected static function defineSources(string $context = null): array
+    protected static function defineSources(?string $context = null): array
     {
         return [
             '*' => [
@@ -80,7 +80,7 @@ class Submission extends Element
         return Craft::createObject(SubmissionCondition::class, [static::class]);
     }
 
-    protected static function defineActions(string $source = null): array
+    protected static function defineActions(?string $source = null): array
     {
         $user = Craft::$app->getUser()->getIdentity();
 
